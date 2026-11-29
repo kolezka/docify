@@ -13,7 +13,7 @@ afterAll(() => {
 });
 
 function run(home: string, ...args: string[]) {
-  const p = Bun.spawnSync(["bun", cli, ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, DOCIFY_HOME: home } });
+  const p = Bun.spawnSync(["bun", cli, ...args], { stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL", env: { ...process.env, DOCIFY_HOME: home } });
   return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
 }
 
@@ -61,6 +61,28 @@ test("discard removes the saved crawl", async () => {
   expect(first).toMatchObject({ code: 0, out: `discarded ${id}\n` });
   const second = run(home, "discard", id);
   expect(second).toMatchObject({ code: 0, out: `nothing saved for ${id}\n` });
+});
+
+test("sources lists a saved crawl in text, not in json, and nothing without one", async () => {
+  const { home, id } = await pausedHome();
+  const saved = JSON.parse(run(home, "sources", "--json").out)[0].savedCrawl;
+  expect(saved).toMatchObject({ status: "ok", held: true });
+  const text = run(home, "sources");
+  expect(text.code).toBe(0);
+  expect(text.out).toContain("Saved crawls:");
+  expect(text.out).toContain(`  ${id}: paused, ${saved.pages} ${saved.pages === 1 ? "page" : "pages"} saved from a crawl started ${saved.startedAt}; continue: docify prepare ${id} --resume;`);
+  const json = run(home, "sources", "--json");
+  expect(json.code).toBe(0);
+  expect(() => JSON.parse(json.out)).not.toThrow();
+  expect(json.out).not.toContain("Saved crawls:");
+
+  const plain = tempDir();
+  homes.push(plain);
+  expect(run(plain, "add", "site", SITE, "--version", "1", "--crawler", "builtin").code).toBe(0);
+  const none = run(plain, "sources");
+  expect(none.code).toBe(0);
+  expect(none.out).toContain("site@1");
+  expect(none.out).not.toContain("Saved crawls:");
 });
 
 test("discard of an unknown source or without an id is an error", () => {

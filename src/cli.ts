@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Docify, DocifyError, sourceLabels, validateGroups, type CrawlProvider } from "./core/docify.ts";
 import { summarizeSource } from "./core/summary.ts";
-import { discoverSources, open, outline, read, renderSources, scope, search, searchMany, sources, type Mode } from "./core/search.ts";
+import { discoverSources, open, outline, read, renderSavedCrawls, renderSources, scope, search, searchMany, sources, type Mode } from "./core/search.ts";
 import { embedTexts, loadEmbedder } from "./core/embed.ts";
 import { exportStore, importStore } from "./core/backup.ts";
 import { compressSnapshots } from "./core/compress-snapshots.ts";
@@ -280,6 +280,8 @@ async function main(argv: string[]) {
       case "sources": {
         const list = positionals.length ? discoverSources(docify, positionals.join(" ")) : sources(docify);
         console.log(values.json ? JSON.stringify(list, null, 2) : positionals.length && !list.length ? "No matching documentation collections. Run docify sources to list all sources." : renderSources(list));
+        const crawls = values.json ? "" : renderSavedCrawls(list);
+        if (crawls) console.log(`\n${crawls}`);
         break;
       }
       case "search": {

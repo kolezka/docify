@@ -1480,6 +1480,26 @@ export function renderSources(list: SourceInfo[]): string {
   return groups.length ? `${groups.join("\n")}\n\n${body}` : body;
 }
 
+// Kept apart from renderSources: the MCP tool docs_sources prints that text and it must not change.
+export function renderSavedCrawls(list: SourceInfo[]): string {
+  const lines: string[] = [];
+  for (const s of list) {
+    const saved = s.savedCrawl;
+    if (!saved) continue;
+    if (saved.status === "unreadable") {
+      lines.push(`  ${s.id}: saved pages cannot be read; start over: docify prepare ${s.id} --restart; discard: docify discard ${s.id}`);
+      continue;
+    }
+    const pages = `${saved.pages} ${saved.pages === 1 ? "page" : "pages"}`;
+    lines.push(
+      saved.held
+        ? `  ${s.id}: paused, ${pages} saved from a crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; start over: docify prepare ${s.id} --restart; discard: docify discard ${s.id}`
+        : `  ${s.id}: ${pages} saved from a failed crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; a plain prepare starts over and deletes them`,
+    );
+  }
+  return lines.length ? `Saved crawls:\n${lines.join("\n")}` : "";
+}
+
 export interface ScopeResult {
   status: SearchStatus; // "ok" when search would run; its hits could still be weak or absent
   project: string | null;
