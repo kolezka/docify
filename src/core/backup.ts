@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { sha256 } from "./hash.ts";
 import { snapshotContent, snapshotRel } from "./snapshot-file.ts";
 import { SCHEMA_VERSION, nowIso } from "./db.ts";
+import { CRAWL_DIR } from "./crawl-save.ts";
 import { Docify, DocifyError, PIPELINE_VERSION } from "./docify.ts";
 import { ConfigError, EDITABLE_KEYS, configFilePath, legacyMaxTotalMb, readConfigFile, validateConfigPatch } from "./config.ts";
 import { VERSION } from "../version.ts";
@@ -289,7 +290,8 @@ export async function importStore(docify: Docify, data: Uint8Array, opts: Import
       if (existing && !opts.force) {
         throw new DocifyError("exists", `the store at ${home} already has ${existing} source(s); import with --force to replace it (the current store is moved aside, not deleted)`);
       }
-      const replaced = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`, "snapshots", ...(opts.keepConfig ? [] : [CONFIG_FILE])];
+      // A saved crawl belongs to the old store's sources; it is moved aside and never placed back from the stage.
+      const replaced = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`, "snapshots", CRAWL_DIR, ...(opts.keepConfig ? [] : [CONFIG_FILE])];
       // A store with nothing to lose (a fresh, empty database) is dropped, not kept aside.
       const snapshots = join(home, "snapshots");
       const keep = existing > 0 || (!opts.keepConfig && existsSync(configFilePath(home))) || (existsSync(snapshots) && readdirSync(snapshots).length > 0);
