@@ -97,6 +97,13 @@ export const SourceInfo = z
       .object({ generation: z.number(), documents: z.number(), passages: z.number(), downloadedAt: z.string() })
       .nullable()
       .openapi({ description: "A failed attempt whose index was kept; prepare with graphOnly retries just its graph" }),
+    savedCrawl: z
+      .union([
+        z.object({ status: z.literal("ok"), held: z.boolean(), pages: z.number(), startedAt: z.string() }),
+        z.object({ status: z.literal("unreadable") }),
+      ])
+      .nullable()
+      .openapi({ description: "Pages a paused or interrupted crawl saved. While `held`, a plain prepare is refused: prepare with `resume` continues it, with `restart` starts over. `unreadable` when its summary cannot be read; null when nothing is saved" }),
     activeGeneration: z
       .object({
         id: z.number(),
@@ -173,6 +180,8 @@ export const PrepareBody = z
     graph: z.boolean().default(true).openapi({ description: "Build the Graphify graph" }),
     graphOnly: z.boolean().default(false).openapi({ description: "Retry only the graph of the last attempt that failed in the graph phase (see `graphRetry`)" }),
     force: z.boolean().default(false).openapi({ description: "Rebuild even when unchanged" }),
+    resume: z.boolean().default(false).openapi({ description: "Continue the saved crawl of a URL source (see `savedCrawl`); refused when there is none" }),
+    restart: z.boolean().default(false).openapi({ description: "Discard the saved crawl of a URL source and crawl from the start" }),
   })
   .openapi("Prepare");
 

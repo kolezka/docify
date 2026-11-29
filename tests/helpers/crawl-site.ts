@@ -38,6 +38,54 @@ function respond(page: Page): Response {
   return new Response(bodiless ? null : (page.body ?? ""), { status: page.status, headers });
 }
 
+// A real site on 127.0.0.1 for a crawl in a child process: pages under /docs/ and the embed endpoint.
+// hold(path) keeps requests for that page waiting until the returned function runs; stop() releases all.
+export function liveSite(pages: Record<string, Page>): { url: string; requests: string[]; hold(path: string): () => void; stop(): void } {
+  const requests: string[] = [];
+  const holds = new Map<string, PromiseWithResolvers<void>>();
+  const waiting = new Set<PromiseWithResolvers<void>>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      requests.push(req.url);
+      const path = new URL(req.url).pathname;
+      if (path === "/api/embed" && req.method === "POST") {
+        const { input } = await req.json() as { input: string[] };
+        return Response.json({ embeddings: input.map(() => [1, 2, 3, 4]) });
+      }
+      if (!path.startsWith("/docs/")) return new Response("not found", { status: 404 });
+      const key = path.slice("/docs/".length);
+      const gate = holds.get(key);
+      if (gate) await gate.promise;
+      const page = pages[key];
+      return page === undefined ? new Response("not found", { status: 404 }) : respond(page);
+    },
+  });
+  const release = (gate: PromiseWithResolvers<void>) => {
+    gate.resolve();
+    waiting.delete(gate);
+  };
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    requests,
+    hold(path) {
+      const gate = Promise.withResolvers<void>();
+      holds.set(path, gate);
+      waiting.add(gate);
+      return () => {
+        if (holds.get(path) === gate) holds.delete(path);
+        release(gate);
+      };
+    },
+    stop() {
+      holds.clear();
+      for (const gate of [...waiting]) release(gate);
+      void server.stop(true);
+    },
+  };
+}
+
 // A fake Ollama embedding service answering 4-number vectors; config is what newDocify takes.
 export function embedServer(): { config: Record<string, unknown>; stop(): void } {
   const server = Bun.serve({

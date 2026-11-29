@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { parseAdmins } from "../src/core/accounts.ts";
 import { accountsFromEnv, startServer, type StartServerOptions } from "../src/web/server.ts";
+import { chain, liveSite } from "./helpers/crawl-site.ts";
 import { newDocify, tempDir } from "./helpers.ts";
 
 const cleanup: (() => void)[] = [];
@@ -771,3 +772,24 @@ test("without accounts there is no access list", async () => {
   const r = await fetch(`http://127.0.0.1:${server.port}/api/access`, { headers: { "x-docify-token": "a".repeat(32) } });
   expect([r.status, (await r.json()).code]).toEqual([404, "accounts_off"]);
 });
+
+test("the pause route is refused for a member and for a GET", async () => {
+  const { call, d, people } = await setup();
+  const { admin, alice } = await people();
+  const site = liveSite(chain(8));
+  cleanup.unshift(() => site.stop());
+  const id = d.addSource({ library: "site", version: "1", kind: "url", locator: `${site.url}/docs/`, crawlProvider: "builtin" }).id;
+  const pause = `/api/sources/${encodeURIComponent(id)}/pause`;
+  site.hold("p4");
+  expect((await call(`/api/sources/${encodeURIComponent(id)}/prepare`, admin, "POST", { graph: false })).status).toBe(202);
+  for (let i = 0; !site.requests.includes(`${site.url}/docs/p4`); i++) {
+    if (i > 750) throw new Error("timed out waiting for the request for p4");
+    await Bun.sleep(20);
+  }
+  const refused = await call(pause, alice, "POST", {});
+  expect([refused.status, refused.data?.error]).toEqual([403, "only administrators can do this"]);
+  expect([404, 405]).toContain((await call(pause, admin)).status);
+  // Nothing was aborted: the crawl is still running and the administrator can pause it.
+  expect((await call("/api/status", admin)).data.running).toEqual([id]);
+  expect(await call(pause, admin, "POST", {}).then((r) => [r.status, r.data])).toEqual([200, { paused: true }]);
+}, 30000);

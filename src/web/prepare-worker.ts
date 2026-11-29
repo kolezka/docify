@@ -2,7 +2,7 @@ import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { Docify } from "../core/docify.ts";
 
-type Options = { graph?: boolean; graphOnly?: boolean; force?: boolean };
+type Options = { graph?: boolean; graphOnly?: boolean; force?: boolean; resume?: boolean; restart?: boolean };
 type Job = { id: string; config: Docify["config"]; options: Options };
 
 export function launchPrepare(job: Job, signal: AbortSignal) {
