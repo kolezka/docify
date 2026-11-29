@@ -34,7 +34,7 @@
   }
   const nodes = $derived(tree(paths ?? []));
 
-  // Polls replace the source object even when its active generation is unchanged.
+  // Live updates replace the source object even when its active generation is unchanged.
   const activeSource = $derived(sourceId);
   const activeGeneration = $derived(generation);
   $effect(() => {
