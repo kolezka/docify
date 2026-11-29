@@ -9,6 +9,7 @@ import {
   readEntry,
   readSummary,
   removeSavedCrawl,
+  SavedCrawlReadError,
   writeArtifact,
   writeEntry,
   writeSummary,
@@ -17,6 +18,15 @@ import { tempDir } from "./helpers.ts";
 
 const summary = { version: 1 as const, startUrl: "http://docs.test/docs/", provider: "builtin", render: "{}", startedAt: "2026-11-25T03:00:00.000Z", held: true, pages: 3 };
 const entry = { url: "http://docs.test/docs/a?x=1", status: 200, contentType: "text/html", location: null, body: new TextEncoder().encode("<p>a</p>") };
+
+function thrown(fn: () => void): unknown {
+  try {
+    fn();
+  } catch (err) {
+    return err;
+  }
+  return undefined;
+}
 
 function entryFile(home: string, id = "lib@1") {
   const dir = join(home, "crawls", id, "entries");
@@ -124,6 +134,49 @@ describe("saved crawl store", () => {
     expect(() => readSummary(home, "lib@1")).toThrow(expect.objectContaining({ code: "crawl_unreadable" }));
   });
 
+  test("writeSummary writes only the declared fields", () => {
+    const home = tempDir();
+    const withExtras = { ...summary, headers: { authorization: "secret" } } as typeof summary;
+    writeSummary(home, "lib@1", withExtras);
+    const text = readFileSync(join(home, "crawls", "lib@1", "crawl.json"), "utf8");
+    expect(Object.keys(JSON.parse(text)).sort()).toEqual(["held", "pages", "provider", "render", "startUrl", "startedAt", "version"]);
+    expect(text).not.toContain("secret");
+    expect(readSummary(home, "lib@1")).toEqual(summary);
+  });
+
+  test("writeSummary refuses negative pages and leaves the saved file alone", () => {
+    const home = tempDir();
+    const file = join(home, "crawls", "lib@1", "crawl.json");
+    writeSummary(home, "lib@1", summary);
+    const before = readFileSync(file);
+    const err = thrown(() => writeSummary(home, "lib@1", { ...summary, pages: -1 }));
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(SavedCrawlReadError);
+    expect(readFileSync(file).equals(before)).toBe(true);
+    expect(readdirSync(join(home, "crawls", "lib@1"))).toEqual(["crawl.json"]);
+    expect(readSummary(home, "lib@1")).toEqual(summary);
+  });
+
+  test("writeSummary refuses every summary that readSummary would refuse", () => {
+    const home = tempDir();
+    const file = join(home, "crawls", "lib@1", "crawl.json");
+    writeSummary(home, "lib@1", summary);
+    const before = readFileSync(file);
+    const bad = [
+      { ...summary, pages: 1.5 },
+      { ...summary, held: "yes" },
+      { ...summary, version: 2 },
+      { ...summary, startUrl: 5 },
+    ] as unknown as (typeof summary)[];
+    for (const value of bad) {
+      const err = thrown(() => writeSummary(home, "lib@1", value));
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(SavedCrawlReadError);
+      expect(readFileSync(file).equals(before)).toBe(true);
+    }
+    expect(readSummary(home, "lib@1")).toEqual(summary);
+  });
+
   test("a source id cannot leave the crawls directory", () => {
     const home = tempDir();
     for (const id of ["../x", "a/b", "a\\b", "..", ".", "", "a\0b"]) expect(() => crawlDir(home, id)).toThrow();
@@ -139,9 +192,8 @@ describe("saved crawl store", () => {
     }
     expect(existsSync(join(home, "x"))).toBe(false);
     expect(existsSync(join(home, "a"))).toBe(false);
-    const crawls = join(home, "crawls");
-    expect(existsSync(crawls) ? readdirSync(crawls) : []).toEqual([]);
-    expect(readdirSync(home)).toEqual(existsSync(crawls) ? ["crawls"] : []);
+    // Every refused call throws before it can create anything, so home is still empty.
+    expect(readdirSync(home)).toEqual([]);
   });
 
   test("crawlDir is a direct child of the crawls directory and creates nothing", () => {
@@ -170,6 +222,7 @@ describe("saved crawl store", () => {
   test("directories are created private", () => {
     const home = tempDir();
     writeEntry(home, "lib@1", entry);
+    expect(statSync(join(home, "crawls")).mode & 0o777).toBe(0o700);
     expect(statSync(join(home, "crawls", "lib@1")).mode & 0o777).toBe(0o700);
     expect(statSync(join(home, "crawls", "lib@1", "entries")).mode & 0o777).toBe(0o700);
   });

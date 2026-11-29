@@ -7,12 +7,12 @@ import { dirname, join, resolve } from "node:path";
 export const CRAWL_DIR = "crawls";
 const SUMMARY_FILE = "crawl.json";
 const ENTRIES_DIR = "entries";
-const ARTIFACT_KINDS: readonly string[] = ["screenshot", "pdf"];
+const ARTIFACT_KINDS = ["screenshot", "pdf"] as const;
 
 export interface SavedCrawlIdentity { startUrl: string; provider: string; render: string }
 export interface SavedCrawlSummary extends SavedCrawlIdentity { version: 1; startedAt: string; held: boolean; pages: number }
 export interface SavedEntry { url: string; status: number; contentType: string | null; location: string | null; body: Uint8Array }
-export type ArtifactKind = "screenshot" | "pdf";
+export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
 export class SavedCrawlReadError extends Error {
   constructor(readonly code: "crawl_unreadable" | "crawl_damaged", message: string) {
@@ -113,26 +113,35 @@ export function readSummary(home: string, sourceId: string): SavedCrawlSummary |
     if (isMissing(err)) return null;
     throw new SavedCrawlReadError("crawl_unreadable", `Saved crawl summary ${file} cannot be read: ${(err as Error).message}`);
   }
-  const unreadable = (why: string) => new SavedCrawlReadError("crawl_unreadable", `Saved crawl summary ${file} is unreadable: ${why}`);
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    throw unreadable("not JSON");
+    throw new SavedCrawlReadError("crawl_unreadable", `Saved crawl summary ${file} is unreadable: not JSON`);
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw unreadable("not an object");
+  const checked = checkSummary(value);
+  if (typeof checked === "string") throw new SavedCrawlReadError("crawl_unreadable", `Saved crawl summary ${file} is unreadable: ${checked}`);
+  return checked;
+}
+
+// One check for read and write so the two cannot drift. Returns the summary cut to its declared fields, or the reason it is refused.
+function checkSummary(value: unknown): SavedCrawlSummary | string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "not an object";
   const v = value as Record<string, unknown>;
-  if (v.version !== 1) throw unreadable(`version ${JSON.stringify(v.version)} is not supported`);
+  if (v.version !== 1) return `version ${JSON.stringify(v.version)} is not supported`;
   if (typeof v.startUrl !== "string" || typeof v.provider !== "string" || typeof v.render !== "string" || typeof v.startedAt !== "string") {
-    throw unreadable("a text field has the wrong type");
+    return "a text field has the wrong type";
   }
-  if (typeof v.held !== "boolean") throw unreadable("held is not a boolean");
-  if (typeof v.pages !== "number" || !Number.isInteger(v.pages) || v.pages < 0) throw unreadable("pages is not a non-negative integer");
+  if (typeof v.held !== "boolean") return "held is not a boolean";
+  if (typeof v.pages !== "number" || !Number.isInteger(v.pages) || v.pages < 0) return "pages is not a non-negative integer";
   return { version: 1, startUrl: v.startUrl, provider: v.provider, render: v.render, startedAt: v.startedAt, held: v.held, pages: v.pages };
 }
 
 export function writeSummary(home: string, sourceId: string, summary: SavedCrawlSummary): void {
-  writeAtomic(join(crawlDir(home, sourceId), SUMMARY_FILE), JSON.stringify(summary));
+  const file = join(crawlDir(home, sourceId), SUMMARY_FILE);
+  const checked = checkSummary(summary);
+  if (typeof checked === "string") throw new Error(`Refusing to save an invalid crawl summary: ${checked}`);
+  writeAtomic(file, JSON.stringify(checked));
 }
 
 export function readEntry(home: string, sourceId: string, url: string): SavedEntry | null {
