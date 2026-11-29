@@ -17,7 +17,7 @@ import { browserlessFetcher } from "./browserless.ts";
 import { groundingTerms, runGraphify, type GraphRunResult } from "./graph.ts";
 import { extractSymbols } from "./symbols.ts";
 import { LogStore } from "./logs.ts";
-import { crawlDir, readSummary, removeSavedCrawl, SavedCrawlReadError, writeSummary, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
+import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
 import { recordingFetcher, SavedEntryWriteError } from "./crawl-record.ts";
 
 import { collectRepository, repositoryUrl } from "./repository.ts";
@@ -177,6 +177,10 @@ interface CrawlRecorder {
   wrap(fetcher: Fetcher): Fetcher;
   accepted(): void;
   rethrow(): void;
+  // Saves the start page artifacts as the fetcher hands them over.
+  saveArtifact(kind: ArtifactKind, bytes: Uint8Array): void;
+  // The saved artifacts of the kinds asked for. When one is missing the start page is rendered again.
+  restoreArtifacts(kinds: ArtifactKind[], startUrl: string): { kind: ArtifactKind; bytes: Uint8Array }[];
 }
 
 export interface PrepareResult {
@@ -697,10 +701,13 @@ export class Docify {
     }
   }
 
-  // Task 4 fills render for the rendering providers.
   private savedCrawlIdentity(source: SourceRow): SavedCrawlIdentity {
-    const options = JSON.parse(source.options) as { crawlProvider?: CrawlProvider };
-    return { startUrl: source.locator, provider: options.crawlProvider ?? this.config.crawlProvider, render: "{}" };
+    const options = JSON.parse(source.options) as { crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions };
+    const provider = options.crawlProvider ?? this.config.crawlProvider;
+    // What changes the rendered HTML; stream and capture settings do not. JSON.stringify leaves undefined keys out.
+    const { waitUntil, waitFor, delayBeforeReturnHtml, scanFullPage } = options.crawl4ai ?? {};
+    const render = provider === "crawl4ai" ? JSON.stringify({ waitUntil, waitFor, delayBeforeReturnHtml, scanFullPage }) : "{}";
+    return { startUrl: source.locator, provider, render };
   }
 
   // Before collecting: start over, or take back the crawl to continue. Returns the summary continued from.
@@ -761,6 +768,21 @@ export class Docify {
       rethrow: () => {
         if (failure instanceof SavedCrawlReadError) throw new DocifyError(failure.code, failure.message);
         if (failure) throw failure;
+      },
+      saveArtifact: (kind, bytes) => writeArtifact(home, sourceId, kind, bytes),
+      restoreArtifacts: (kinds, startUrl) => {
+        const found: { kind: ArtifactKind; bytes: Uint8Array }[] = [];
+        try {
+          for (const kind of kinds) {
+            const bytes = readArtifact(home, sourceId, kind);
+            if (bytes) found.push({ kind, bytes });
+          }
+        } catch (err) {
+          if (err instanceof SavedCrawlReadError) throw new DocifyError(err.code, err.message);
+          throw err;
+        }
+        if (found.length < kinds.length) dropEntry(home, sourceId, startUrl);
+        return found;
       },
     };
   }
@@ -1193,6 +1215,14 @@ export class Docify {
       return await crawl(locator, { ...limits, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, recorder.wrap(fetcher), { pool: this.crawlPool, renderer: { hostname: new URL(this.config.browserlessUrl).hostname, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, onAcceptedPage: () => recorder.accepted(), log, ignore });
     }
     if (provider === "crawl4ai") {
+      // A continued crawl answers the start page from disk, so its artifacts come from disk too.
+      const wanted: ArtifactKind[] = [...(runOptions?.captureScreenshot ? ["screenshot" as const] : []), ...(runOptions?.capturePdf ? ["pdf" as const] : [])];
+      const keep = (kind: ArtifactKind, bytes: Uint8Array) => {
+        const at = artifacts.findIndex((a) => a.kind === kind);
+        if (at < 0) artifacts.push({ kind, bytes });
+        else artifacts[at] = { kind, bytes };
+      };
+      for (const restored of recorder.restoreArtifacts(wanted, locator)) keep(restored.kind, restored.bytes);
       const fetcher = crawl4aiFetcher({
         url: this.config.crawl4aiUrl,
         apiKey: process.env[this.config.crawl4aiApiKeyEnv] || undefined,
@@ -1203,8 +1233,12 @@ export class Docify {
         capture: (runOptions?.captureScreenshot || runOptions?.capturePdf) ? {
           startUrl: locator, screenshot: !!runOptions.captureScreenshot, pdf: !!runOptions.capturePdf, maxBytes: limits.maxBytesPerPage,
           onArtifacts: (result) => {
-            if (result.screenshot) artifacts.push({ kind: "screenshot", bytes: result.screenshot });
-            if (result.pdf) artifacts.push({ kind: "pdf", bytes: result.pdf });
+            for (const kind of ["screenshot", "pdf"] as const) {
+              const bytes = result[kind];
+              if (!bytes) continue;
+              recorder.saveArtifact(kind, bytes);
+              keep(kind, bytes);
+            }
           },
         } : undefined,
       }, runOptions);

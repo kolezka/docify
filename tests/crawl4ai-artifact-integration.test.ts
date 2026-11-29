@@ -1,7 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exportStore, importStore } from "../src/core/backup.ts";
+import { readArtifact } from "../src/core/crawl-save.ts";
 import { newDocify, tempDir } from "./helpers.ts";
 
 const homes: string[] = [];
@@ -13,6 +14,14 @@ const pdf = Buffer.from("%PDF-1.7\nfirst");
 let screenshot = png;
 let failPdf = false;
 const calls: string[] = [];
+// URLs the service was asked to render (urls[0] of each POST /crawl); the service answers HTTP 500 for failUrl.
+const rendered: string[] = [];
+let failUrl: string | null = null;
+// The start page links to `first` and `second` when set.
+let linked = false;
+const first = `${url}first`;
+const second = `${url}second`;
+const linkedPage = `<html><body><h1>Start</h1><p>Useful documentation text.</p><a href="first">first</a><a href="second">second</a></body></html>`;
 const service = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
@@ -24,8 +33,10 @@ const service = Bun.serve({
     calls.push(path);
     if (path === "/crawl") {
       const { urls, crawler_config } = await req.json() as { urls: string[]; crawler_config: { params: { screenshot?: boolean; pdf?: boolean } } };
+      rendered.push(urls[0]!);
+      if (urls[0] === failUrl) return new Response("boom", { status: 500 });
       const params = crawler_config.params;
-      return Response.json({ success: true, results: [{ url: urls[0], html: page, success: true, status_code: 200, redirected_url: urls[0],
+      return Response.json({ success: true, results: [{ url: urls[0], html: linked && urls[0] === url ? linkedPage : page, success: true, status_code: 200, redirected_url: urls[0],
         ...(params.screenshot && { screenshot: screenshot.toString("base64") }),
         ...(params.pdf && { pdf: failPdf ? "invalid" : pdf.toString("base64") }),
       }] });
@@ -74,5 +85,90 @@ test("prepare persists artifacts, hashes their bytes, and preserves the active g
       expect(readFileSync(artifactPath(importedDir, id, second.generationId, "page.pdf"))).toEqual(pdf);
       expect(existsSync(artifactPath(importedDir, id, first.generationId, "screenshot.png"))).toBe(true);
     } finally { imported.close(); }
-  } finally { d.close(); screenshot = png; failPdf = false; calls.length = 0; }
+  } finally { d.close(); screenshot = png; failPdf = false; calls.length = 0; rendered.length = 0; failUrl = null; linked = false; }
+});
+
+// A crawl of the start page and two links whose second link fails the prepare (HTTP 500), so a saved crawl is left behind.
+async function failedAttempt(options: Record<string, unknown>) {
+  const dir = home();
+  const d = newDocify(dir, config);
+  linked = true;
+  const id = d.addSource({ library: "web", kind: "url", locator: url, crawlProvider: "crawl4ai", crawl: { maxDepth: 1 } }).id;
+  d.updateSourceCrawler(id, undefined, options);
+  failUrl = second;
+  await expect(d.prepare(id, { graph: false })).rejects.toThrow("HTTP 500");
+  failUrl = null;
+  expect(d.savedCrawl(id)).toMatchObject({ held: false });
+  return { d, id, dir };
+}
+const startRenders = () => rendered.filter((u) => u === url).length;
+const reset = () => { screenshot = png; failPdf = false; calls.length = 0; rendered.length = 0; failUrl = null; linked = false; };
+
+test("a screenshot captured before a pause is in the continued generation", async () => {
+  const { d, id, dir } = await failedAttempt({ captureScreenshot: true });
+  try {
+    expect(startRenders()).toBe(1);
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(r.status).toBe("activated");
+    expect(startRenders()).toBe(1);
+    expect(rendered).toContain(second);
+    expect(readFileSync(artifactPath(dir, id, r.generationId, "screenshot.png"))).toEqual(png);
+    expect(r.stats.artifacts).toEqual(["screenshot"]);
+    expect(existsSync(join(dir, "crawls", id))).toBe(false);
+  } finally { d.close(); reset(); }
+});
+
+test("an artifact asked for only after the pause renders the start page again", async () => {
+  const { d, id, dir } = await failedAttempt({});
+  try {
+    expect(startRenders()).toBe(1);
+    d.updateSourceCrawler(id, undefined, { captureScreenshot: true });
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(r.status).toBe("activated");
+    expect(startRenders()).toBe(2);
+    expect(readFileSync(artifactPath(dir, id, r.generationId, "screenshot.png"))).toEqual(png);
+    expect(r.stats.artifacts).toEqual(["screenshot"]);
+  } finally { d.close(); reset(); }
+});
+
+test("a freshly captured artifact replaces the restored one of its kind, in the result and on disk", async () => {
+  const { d, id, dir } = await failedAttempt({ captureScreenshot: true });
+  try {
+    const changed = Buffer.concat([png, Buffer.from([7])]);
+    screenshot = changed;
+    d.updateSourceCrawler(id, undefined, { captureScreenshot: true, capturePdf: true });
+    failUrl = second;
+    await expect(d.prepare(id, { graph: false, resume: true })).rejects.toThrow("HTTP 500");
+    failUrl = null;
+    expect(startRenders()).toBe(2);
+    expect(readArtifact(dir, id, "screenshot")).toEqual(new Uint8Array(changed));
+    expect(readArtifact(dir, id, "pdf")).toEqual(new Uint8Array(pdf));
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(startRenders()).toBe(2);
+    expect(r.stats.artifacts).toEqual(["screenshot", "pdf"]);
+    expect(readFileSync(artifactPath(dir, id, r.generationId, "screenshot.png"))).toEqual(changed);
+    expect(readFileSync(artifactPath(dir, id, r.generationId, "page.pdf"))).toEqual(pdf);
+  } finally { d.close(); reset(); }
+});
+
+test("an artifact the source no longer asks for is not restored", async () => {
+  const { d, id, dir } = await failedAttempt({ captureScreenshot: true });
+  try {
+    d.updateSourceCrawler(id, undefined, {});
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(startRenders()).toBe(1);
+    expect(r.stats.artifacts).toEqual([]);
+    expect(existsSync(join(dir, "snapshots", id, String(r.generationId), "artifacts"))).toBe(false);
+  } finally { d.close(); reset(); }
+});
+
+test("a damaged saved artifact fails the continue and is never read as missing", async () => {
+  const { d, id, dir } = await failedAttempt({ captureScreenshot: true });
+  try {
+    const file = join(dir, "crawls", id, "artifact-screenshot.gz");
+    const bytes = readFileSync(file);
+    writeFileSync(file, bytes.subarray(0, Math.floor(bytes.length / 2)));
+    await expect(d.prepare(id, { graph: false, resume: true })).rejects.toMatchObject({ code: "crawl_damaged" });
+    expect(startRenders()).toBe(1);
+  } finally { d.close(); reset(); }
 });
