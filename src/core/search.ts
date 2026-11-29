@@ -1351,7 +1351,7 @@ export interface SourceInfo {
   state: "ready" | "stale" | "preparing" | "failed" | "not_indexed";
   // A failed attempt whose index was kept, so prepare with graphOnly can retry just its graph.
   graphRetry: null | { generation: number; documents: number; passages: number; downloadedAt: string };
-  // Pages a paused or dead crawl left on disk; "unreadable" when its summary cannot be read, never null then.
+  // Pages a paused, dead or failed crawl left on disk (`held` tells which); "unreadable" when its summary cannot be read, never null then.
   savedCrawl: null | { status: "ok"; held: boolean; pages: number; startedAt: string } | { status: "unreadable" };
   activeGeneration: null | {
     id: number;
@@ -1494,7 +1494,7 @@ export function renderSavedCrawls(list: SourceInfo[]): string {
     lines.push(
       saved.held
         ? `  ${s.id}: paused, ${pages} saved from a crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; start over: docify prepare ${s.id} --restart; discard: docify discard ${s.id}`
-        : `  ${s.id}: ${pages} saved from a failed crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; a plain prepare starts over and deletes them`,
+        : `  ${s.id}: ${pages} saved from a failed crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; a plain prepare starts over and deletes ${saved.pages === 1 ? "it" : "them"}`,
     );
   }
   return lines.length ? `Saved crawls:\n${lines.join("\n")}` : "";

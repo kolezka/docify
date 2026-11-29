@@ -41,6 +41,13 @@ test("a saved crawl that does not hold the source says a plain prepare starts ov
   expect(text).not.toContain("paused");
 });
 
+test("one page that does not hold the source is deleted in the singular", () => {
+  const text = renderSavedCrawls([withSaved("a@1", { status: "ok", held: false, pages: 1, startedAt: STARTED })]);
+  expect(text).toBe(
+    `Saved crawls:\n  a@1: 1 page saved from a failed crawl started ${STARTED}; continue: docify prepare a@1 --resume; a plain prepare starts over and deletes it`,
+  );
+});
+
 test("an unreadable saved crawl offers start over and discard", () => {
   const text = renderSavedCrawls([withSaved("a@1", { status: "unreadable" })]);
   expect(text).toBe("Saved crawls:\n  a@1: saved pages cannot be read; start over: docify prepare a@1 --restart; discard: docify discard a@1");

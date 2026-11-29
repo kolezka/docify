@@ -132,6 +132,8 @@ function checkSummary(value: unknown): SavedCrawlSummary | string {
   if (typeof v.startUrl !== "string" || typeof v.provider !== "string" || typeof v.render !== "string" || typeof v.startedAt !== "string") {
     return "a text field has the wrong type";
   }
+  // The text nowIso() writes; the value reaches downloaded_at, stderr lines and the page.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v.startedAt) || Number.isNaN(Date.parse(v.startedAt))) return "startedAt is not an ISO 8601 UTC time";
   if (typeof v.held !== "boolean") return "held is not a boolean";
   if (typeof v.pages !== "number" || !Number.isInteger(v.pages) || v.pages < 0) return "pages is not a non-negative integer";
   return { version: 1, startUrl: v.startUrl, provider: v.provider, render: v.render, startedAt: v.startedAt, held: v.held, pages: v.pages };

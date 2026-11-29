@@ -121,6 +121,29 @@ describe("saved crawl store", () => {
     }
   });
 
+  // The value goes into downloaded_at, stderr lines and the page, so it must be the text nowIso() writes.
+  const badStartedAt = ["yesterday", "2026-11-25T03:00:00Z", "2026-13-45T03:00:00.000Z"];
+
+  test("a summary whose startedAt is not an ISO 8601 UTC time is unreadable", () => {
+    const home = tempDir();
+    mkdirSync(join(home, "crawls", "lib@1"), { recursive: true });
+    for (const startedAt of badStartedAt) {
+      writeFileSync(join(home, "crawls", "lib@1", "crawl.json"), JSON.stringify({ ...summary, startedAt }));
+      expect(() => readSummary(home, "lib@1")).toThrow(expect.objectContaining({ code: "crawl_unreadable", message: expect.stringContaining("startedAt is not an ISO 8601 UTC time") }));
+    }
+  });
+
+  test("writeSummary refuses a startedAt that is not an ISO 8601 UTC time and keeps the file", () => {
+    const home = tempDir();
+    writeSummary(home, "lib@1", summary);
+    const file = join(home, "crawls", "lib@1", "crawl.json");
+    const before = readFileSync(file, "utf8");
+    for (const startedAt of badStartedAt) {
+      expect(() => writeSummary(home, "lib@1", { ...summary, startedAt })).toThrow("startedAt is not an ISO 8601 UTC time");
+      expect(readFileSync(file, "utf8")).toBe(before);
+    }
+  });
+
   test("readSummary returns exactly the declared fields", () => {
     const home = tempDir();
     mkdirSync(join(home, "crawls", "lib@1"), { recursive: true });

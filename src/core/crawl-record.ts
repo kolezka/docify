@@ -13,7 +13,7 @@ export class SavedEntryWriteError extends Error {
 }
 
 const recorded = (status: number) => (status >= 200 && status <= 399) || status === 404 || status === 410;
-// A Response constructor refuses a body for these.
+// A Response refuses a body for 204, 205 and 304; a replayed 3xx has none by choice, since crawl() reads only its location.
 const bodiless = (status: number) => status === 204 || status === 205 || status === 304 || (status >= 300 && status <= 399);
 
 function rebuild(status: number, contentType: string | null, location: string | null, body: Uint8Array): Response {
