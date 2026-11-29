@@ -68,7 +68,90 @@ test("the toolbar and menu carry the six crawl labels on their own controls", ()
 });
 
 test("each destructive crawl action is confirmed before it runs", () => {
-  expect(source).toMatch(/<ConfirmDialog\s+bind:open=\{confirmCancel\}[^<]*?confirmLabel="Discard Pages"\s+onconfirm=\{cancel\}/);
+  expect(source).toMatch(/<ConfirmDialog\s+bind:open=\{confirmCancel\}[^<]*?confirmLabel="Discard Pages"\s+onconfirm=\{confirmedCancel\}/);
   expect(source).toMatch(/<ConfirmDialog\s+bind:open=\{confirmStartOver\}[^<]*?confirmLabel="Start Over"\s+onconfirm=\{startOver\}/);
   expect(source).toMatch(/<ConfirmDialog\s+bind:open=\{confirmDiscard\}[^<]*?confirmLabel="Discard Pages"\s+onconfirm=\{discard\}/);
+});
+
+// Runs confirmedCancel with the real `cancel` and a fake `api`; `s` and `cancelNeedsConfirm` are injected.
+function confirm(s: unknown, needs: boolean) {
+  const body = ast.instance!.content.body;
+  const pick = (name: string) => {
+    const node = body.find((n: any) => n.type === "FunctionDeclaration" && n.id.name === name);
+    expect(node, `function ${name} in SourcePage.svelte`).toBeDefined();
+    return new Bun.Transpiler({ loader: "ts" }).transformSync(source.slice(node!.start, node!.end));
+  };
+  const code = `${pick("cancel")}; ${pick("confirmedCancel")}`;
+  const requests: unknown[] = [];
+  const run = (action: () => unknown) => action();
+  const api = (path: string, options: unknown) => requests.push({ path, options });
+  new Function("api", "run", "s", "cancelNeedsConfirm", `let menuOpen = true; const path = '/api/sources/docs'; ${code}; confirmedCancel();`)(api, run, s, () => needs);
+  return requests;
+}
+
+test("confirming a cancel sends it only while the confirmation still applies", () => {
+  expect(confirm({ id: "docs" }, true)).toEqual([{ path: "/api/sources/docs/cancel", options: { method: "POST", body: {} } }]);
+  expect(confirm({ id: "docs" }, false)).toEqual([]);
+  expect(confirm(null, true)).toEqual([]);
+});
+
+test("the cancel dialog confirms through confirmedCancel, not the bare cancel", () => {
+  expect(source).toMatch(/<ConfirmDialog\s+bind:open=\{confirmCancel\}[^<]*?onconfirm=\{confirmedCancel\}/);
+  expect(source).not.toMatch(/<ConfirmDialog\s+bind:open=\{confirmCancel\}[^<]*?onconfirm=\{cancel\}/);
+});
+
+test("the cancel sheet closes itself once the confirmation no longer applies", () => {
+  expect(source).toMatch(/\$effect\(\(\) => \{\s*if \(confirmCancel && !\(s && cancelNeedsConfirm\(s\)\)\) confirmCancel = false;\s*\}\);/);
+});
+
+// Template structure: for each button whose onclick matches, the saved-crawl branches it renders in, outermost first.
+// `parse` runs in legacy mode, so the template is `ast.html`; an `{:else if}` is an IfBlock inside the ElseBlock of its parent.
+type Branch = { test: string; branch: "then" | "else" };
+function branchesOfButtons(onclick: string): Branch[][] {
+  const found: Branch[][] = [];
+  const visit = (node: any, path: any[]) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach((child) => visit(child, path));
+    if (typeof node.type !== "string") return;
+    if (node.type === "Element" && node.name === "button") {
+      const attr = node.attributes.find((a: any) => a.type === "Attribute" && a.name === "onclick");
+      if (attr && source.slice(attr.start, attr.end).includes(onclick)) {
+        const branches: Branch[] = [];
+        path.forEach((ancestor, i) => {
+          if (ancestor.type !== "IfBlock") return;
+          const test = source.slice(ancestor.expression.start, ancestor.expression.end);
+          if (test.includes("saved")) branches.push({ test, branch: path[i + 1]?.type === "ElseBlock" ? "else" : "then" });
+        });
+        found.push(branches);
+      }
+    }
+    for (const key of Object.keys(node)) if (key !== "expression" && key !== "attributes") visit(node[key], [...path, node]);
+  };
+  visit(ast.html, []);
+  return found;
+}
+
+const SAVED_OK = 'saved?.status === "ok"';
+const SAVED_UNREADABLE = 'saved?.status === "unreadable"';
+
+test("the plain prepare button renders only in the else after both saved-crawl branches", () => {
+  expect(branchesOfButtons("prepare(true)")).toEqual([
+    [
+      { test: SAVED_OK, branch: "else" },
+      { test: SAVED_UNREADABLE, branch: "else" },
+    ],
+  ]);
+});
+
+test("the Continue button renders only while the saved crawl is readable", () => {
+  expect(branchesOfButtons("continueCrawl(true)")).toEqual([[{ test: SAVED_OK, branch: "then" }]]);
+});
+
+test("the no-graph prepare item renders only when there is no saved crawl", () => {
+  expect(branchesOfButtons("prepare(false)")).toEqual([
+    [
+      { test: SAVED_OK, branch: "else" },
+      { test: "!saved", branch: "then" },
+    ],
+  ]);
 });

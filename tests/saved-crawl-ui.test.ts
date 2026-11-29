@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canPause, cancelNeedsConfirm, pagesText, savedCrawlLine, sourceStatus } from "../src/web/lib/saved-crawl.ts";
+import { canPause, cancelMessage, cancelNeedsConfirm, pagesText, savedCrawlLine, sourceStatus } from "../src/web/lib/saved-crawl.ts";
 
 const STARTED = "2026-11-28T10:00:00.000Z";
 const NOW = Date.parse("2026-11-28T13:00:00.000Z");
@@ -66,4 +66,12 @@ describe("sourceStatus", () => {
     expect(sourceStatus(source({ state: "ready", savedCrawl: null }))).toEqual({ tone: "ok", label: "Ready" });
     expect(sourceStatus(source({ kind: "local", state: "not_indexed" }))).toEqual({ tone: "warn", label: "Not prepared" });
   });
+});
+
+describe("cancelMessage", () => {
+  test("one page keeps the singular", () => expect(cancelMessage(held(1))).toBe("Cancelling deletes the 1 page fetched so far. Pause keeps it."));
+  test("several pages", () => expect(cancelMessage(held(7))).toBe("Cancelling deletes the 7 pages fetched so far. Pause keeps them."));
+  test("four digits are grouped", () => expect(cancelMessage(held(1234))).toBe("Cancelling deletes the 1,234 pages fetched so far. Pause keeps them."));
+  test("no count without a saved crawl", () => expect(cancelMessage(null)).toBe("Cancelling deletes the pages fetched so far. Pause keeps them."));
+  test("no count for unreadable pages", () => expect(cancelMessage(unreadable)).toBe("Cancelling deletes the pages fetched so far. Pause keeps them."));
 });

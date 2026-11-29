@@ -38,3 +38,8 @@ export function sourceStatus(s: Pick<SourceInfo, "state" | "savedCrawl">): { ton
   if (isPaused(s)) return { tone: "neutral", label: "Paused" };
   return { tone: sourceTone(s.state), label: sourceStateLabel(s.state) };
 }
+
+export function cancelMessage(saved: SourceInfo["savedCrawl"]): string {
+  if (saved?.status !== "ok") return "Cancelling deletes the pages fetched so far. Pause keeps them.";
+  return `Cancelling deletes the ${pagesText(saved.pages)} fetched so far. Pause ${saved.pages === 1 ? "keeps it" : "keeps them"}.`;
+}

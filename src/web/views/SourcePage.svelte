@@ -11,7 +11,7 @@
   import { api, ApiError, downloadArtifact, errorText, type SourceInfo } from "../lib/api.ts";
   import { ago, fraction, graphCoverage } from "../lib/format.ts";
   import { nav } from "../lib/nav.svelte.ts";
-  import { cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
+  import { cancelMessage, cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
   import { session } from "../lib/session.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
   import { button, capsule, capsuleButton, cn, footnote, input, isPatternField, notice, patternError, patternLines, popup, textArea, type PatternField } from "../lib/ui.ts";
@@ -79,6 +79,11 @@
       editingLabels = false;
       labelError = null;
     });
+  });
+
+  // The list updates under an open sheet; once Cancel no longer discards saved pages, the question is stale.
+  $effect(() => {
+    if (confirmCancel && !(s && cancelNeedsConfirm(s))) confirmCancel = false;
   });
 
   const path = $derived(s ? `/api/sources/${encodeURIComponent(s.id)}` : "");
@@ -179,6 +184,11 @@
 
   function cancel() {
     run(() => api(`${path}/cancel`, { method: "POST", body: {} }));
+  }
+
+  // Only the prepare the user was asked about may be cancelled; the route also aborts a summary of the same source.
+  function confirmedCancel() {
+    if (s && cancelNeedsConfirm(s)) cancel();
   }
 
   async function remove() {
@@ -819,9 +829,9 @@
   <ConfirmDialog
     bind:open={confirmCancel}
     title="Discard the saved pages?"
-    message={`Cancelling deletes the ${savedPages ?? "pages"} fetched so far. Pause keeps them.`}
+    message={cancelMessage(saved)}
     confirmLabel="Discard Pages"
-    onconfirm={cancel}
+    onconfirm={confirmedCancel}
   />
   <ConfirmDialog
     bind:open={confirmStartOver}
