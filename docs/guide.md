@@ -139,6 +139,39 @@ Some sites send a page whose article is an empty placeholder and keep the text i
 
 Set the global page and depth limits under Settings > Web Crawling, or set `maxPages` and `maxDepth` in `config.json`. The allowed ranges are 1 to 100,000 pages and 0 to 1,000 link levels; depth 0 collects only the start page. Each URL source can override either limit on its source page. Leave a field blank to inherit the global setting. Changes apply on the next prepare and do not expand the allowed origin or path scope. The source API accepts a `crawl` object with `maxPages` and `maxDepth`; a PATCH value of `null` removes that field's override.
 
+### Pause and continue a crawl
+
+A crawl of a URL source keeps what it fetched, so a stop does not cost the pages already downloaded.
+
+```bash
+docify prepare mylib@2.1 --resume    # continue the saved crawl; only the missing pages are fetched
+docify prepare mylib@2.1 --restart   # delete the saved pages and crawl again from the first page
+docify discard mylib@2.1             # delete the saved pages and do not crawl
+```
+
+Ctrl+C during a crawl stops it and prints three lines on stderr, then the usual error line and exit code 1:
+
+```
+paused mylib@2.1: 7 pages saved from a crawl started 2026-11-29T06:24:04.272Z
+continue:   docify prepare mylib@2.1 --resume
+start over: docify prepare mylib@2.1 --restart
+error (cancelled): preparation cancelled
+```
+
+A saved crawl exists only from the first page that was kept as a document. Ctrl+C before that leaves nothing and prints nothing extra. A stop or a failure from the graph phase on keeps that generation's index for `--graph-only` and removes the saved pages. `--resume` also continues a saved crawl that a failed crawl left behind (one that is not holding the source, see below).
+
+In the web UI a URL source shows "Pause" next to "Cancel" while it is in the collect, normalize or embed phase. Cancel asks before it discards the saved pages. A paused source shows "Paused" with the number of saved pages and these actions: "Continue", "Continue Without Graph", "Start Over" and "Discard Saved Pages". Start Over and Discard Saved Pages ask first. A source whose crawl failed on its own shows the saved page count next to the failure, with "Continue".
+
+**Held or not held.** After Pause, Ctrl+C, a server stop or a killed process, the saved crawl holds the source. A plain prepare is refused with `crawl_saved` (HTTP 409 in the web API), and a scheduled refresh skips the source and logs a warning. After the crawl's own error the saved crawl does not hold the source: a plain prepare or a scheduled refresh starts from zero and deletes it. Nothing continues by itself after a restart; continuing is always your choice.
+
+**What is saved.** Responses with status 2xx, 3xx, 404 and 410 are stored, as status, `content-type`, `location` and body, nothing else. Other statuses, timeouts and thrown errors are asked again on a continue. A page over the per-page size limit is not stored. The files are in `<store>/crawls/<source-id>/`, gzipped, one per URL under a SHA-256 name. They are not part of a backup, and an import moves the old store's `crawls/` aside with the rest of it. Saved responses together can be larger than the total size limit, because that limit counts only what the snapshot keeps. Saved pages do not expire.
+
+**When a continue is refused.** `docify prepare --resume` fails with `not_resumable` when there is no saved crawl, or when the start URL, the crawler or the Crawl4AI settings `waitUntil`, `waitFor`, `delayBeforeReturnHtml` or `scanFullPage` changed since the crawl started. `ignore`, `graphIgnore` and the page, depth and size limits may change between the stop and the continue. A saved summary that cannot be read, or an entry that is damaged, is an error, never read as "nothing saved"; start over or discard.
+
+A continued generation's `downloaded_at` is the start of the first attempt. With Crawl4AI, the screenshot and PDF of the start page are kept across a continue, so the start page is not rendered again.
+
+The web API (administrators only): `POST /api/sources/{id}/prepare` with `resume` or `restart` in the body, `POST /api/sources/{id}/pause`, `POST /api/sources/{id}/cancel` (also discards the saved pages once the prepare has stopped) and `DELETE /api/sources/{id}/crawl`.
+
 ### Schedule a source refresh
 
 ```bash
@@ -147,7 +180,7 @@ docify schedule mylib@2.1              # show the schedule or off
 docify schedule mylib@2.1 --clear      # stop future automatic refreshes
 ```
 
-Schedules are off by default. Use the same Docify store as the running `docify serve`. The server checks the current schedules each minute and starts a normal prepare for each due source, using its configured crawler, embedding and graph providers. Changes need no restart. A busy source is not queued for a second prepare. While the server is down, nothing runs; missed times are not replayed.
+Schedules are off by default. Use the same Docify store as the running `docify serve`. The server checks the current schedules each minute and starts a normal prepare for each due source, using its configured crawler, embedding and graph providers. Changes need no restart. A busy source is not queued for a second prepare. A source with a paused crawl is skipped, with a warning in Logs, until it is continued, started over or discarded. While the server is down, nothing runs; missed times are not replayed.
 
 ### Ignore paths
 
@@ -306,7 +339,7 @@ docify export ~/docify-backup.tar.gz      # --force overwrites an existing file
 docify import ~/docify-backup.tar.gz      # --force replaces a store that has sources; --keep-config keeps this machine's settings
 ```
 
-A backup holds the database, `config.json` and the snapshot files of every active and superseded generation, so the imported store answers queries without preparing again. Raw HTML and the normalized Markdown copies are stored gzipped (`.gz`); stores and backups made before that keep their plain files and still work, but an older Docify cannot read a store or backup that holds gzipped files. Models and the Graphify runtime are not in it; run `docify setup` on the new machine. Export is refused while a source is being prepared.
+A backup holds the database, `config.json` and the snapshot files of every active and superseded generation, so the imported store answers queries without preparing again. Raw HTML and the normalized Markdown copies are stored gzipped (`.gz`); stores and backups made before that keep their plain files and still work, but an older Docify cannot read a store or backup that holds gzipped files. Models and the Graphify runtime are not in it; run `docify setup` on the new machine. Export is refused while a source is being prepared. Pages saved by a paused crawl are not in a backup, and an import moves this store's `crawls/` aside with the rest.
 
 A source prepared before that keeps its plain files until its content changes. To gzip them now, stop `docify serve` and `docify mcp`, then run:
 

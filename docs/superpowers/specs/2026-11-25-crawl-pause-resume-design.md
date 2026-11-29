@@ -1,6 +1,6 @@
 # Crawl pause and resume
 
-Status: design, revised after a builder review, waiting for owner approval. Base: `main` at `29b3d78`.
+Status: design approved by the owner on 2026-11-25, built on `main` at `aa80d23` (merged into the branch as `4dedc82`).
 
 ## Why
 
@@ -137,9 +137,9 @@ There is no expiry. The web UI and the CLI show when the first attempt started, 
 - **Location.** A per-source directory under the store home, outside `snapshots/`, built from `config.home` (never from a stored path). Backups do not include it. Import swaps only the database, `snapshots` and the config today, so it has to handle this directory by name. Entry file names come from a hash of the URL, never from the URL's path.
 - **Size.** Bodies are stored gzipped. Raw responses can exceed the total size limit, which counts only the bytes the snapshot keeps; this is accepted and documented.
 - **Routes.** New routes that change anything are non-GET and admin-only.
-- **Unmerged work.** Two branches are one commit ahead of `main` and touch the same code. This design must merge with either or both in any order.
-  - `shared-crawl-pool` rewrites the `crawl()` loop for concurrent fetching and gives `Fetcher` a third argument, which its Crawl4AI fetcher uses to hand a rendered page to the request that follows a redirect. So a wrapper around a fetcher passes every argument through and does not assume calls arrive one at a time.
-  - `web-prepare-workers` moves the web UI's prepare into a child process, stops it over IPC and loses the error code on the way back. So stopping stays on the single abort signal, and the checks that refuse a request run in the parent before the child starts.
+- **Work that landed in `main` while this was built.** Both pieces are in `main` now, and the two consequences stay as rules.
+  - `#85` (concurrent crawl) rewrote the `crawl()` loop for concurrent fetching and gave `Fetcher` a third argument, which the Crawl4AI fetcher uses to hand a rendered page to the request that follows a redirect. So a wrapper around a fetcher passes every argument through and does not assume calls arrive one at a time.
+  - `#82` (web prepare in a child process) stops the child over IPC and loses the error code on the way back. So stopping stays on the single abort signal, and the checks that refuse a request run in the parent before the child starts.
 - **Tests** use no network. The built-in crawler takes a fake fetcher through `PrepareOptions.fetcher`. Crawl4AI and Browserless have no such hook in `prepare()`, so their tests run against a local fake service, as `tests/crawl4ai.test.ts` and `tests/crawl4ai-artifact-integration.test.ts` do. `tests/helpers/prepare-child.ts` covers the kill case.
 - UI choices follow the Apple HIG source in Docify and are checked in a browser.
 
