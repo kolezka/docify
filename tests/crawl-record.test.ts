@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crawl, DEFAULT_LIMITS, type Fetcher } from "../src/core/collect.ts";
-import { recordingFetcher } from "../src/core/crawl-record.ts";
+import { recordingFetcher, SavedEntryWriteError } from "../src/core/crawl-record.ts";
 import { crawlDir, dropEntry, readEntry } from "../src/core/crawl-save.ts";
 import { chain, embedServer, fakeSite, SITE } from "./helpers/crawl-site.ts";
 import { tempDir } from "./helpers.ts";
@@ -42,7 +42,9 @@ test("a thrown request is not recorded", async () => {
   broken.before((url) => {
     if (url === SITE + "a") throw new Error("connection reset");
   });
-  await expect(recordingFetcher(home, "lib@1", broken.fetcher, cap)(SITE + "a", {})).rejects.toThrow("connection reset");
+  const thrown = await recordingFetcher(home, "lib@1", broken.fetcher, cap)(SITE + "a", {}).catch((err) => err);
+  expect(thrown).toMatchObject({ message: "connection reset" });
+  expect(thrown).not.toBeInstanceOf(SavedEntryWriteError);
   expect(broken.answered).toEqual([]);
   expect(readEntry(home, "lib@1", SITE + "a")).toBeNull();
 
@@ -112,7 +114,7 @@ test.skipIf(process.getuid?.() === 0)("a write that cannot be made fails the req
   chmodSync(entries, 0o500);
   const site = fakeSite(chain(1));
   try {
-    await expect(recordingFetcher(home, "lib@1", site.fetcher, cap)(SITE, {})).rejects.toThrow();
+    await expect(recordingFetcher(home, "lib@1", site.fetcher, cap)(SITE, {})).rejects.toBeInstanceOf(SavedEntryWriteError);
     expect(site.answered).toEqual([SITE]);
   } finally {
     chmodSync(entries, 0o700);

@@ -4,6 +4,14 @@ import { readEntry, writeEntry } from "./crawl-save.ts";
 // Wraps a fetcher so every answer worth keeping is saved under the crawl's directory and replayed
 // from there on the next run. The wrapper keeps no state between calls: crawl requests overlap.
 
+// Named so a caller can tell a failed save from an error of the wrapped fetcher.
+export class SavedEntryWriteError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SavedEntryWriteError";
+  }
+}
+
 const recorded = (status: number) => (status >= 200 && status <= 399) || status === 404 || status === 410;
 // A Response constructor refuses a body for these.
 const bodiless = (status: number) => status === 204 || status === 205 || status === 304 || (status >= 300 && status <= 399);
@@ -64,7 +72,11 @@ export function recordingFetcher(home: string, sourceId: string, inner: Fetcher,
       }
       body = read;
     }
-    writeEntry(home, sourceId, { url, status: res.status, contentType, location, body });
+    try {
+      writeEntry(home, sourceId, { url, status: res.status, contentType, location, body });
+    } catch (err) {
+      throw new SavedEntryWriteError(`Saving the answer for ${url} failed: ${(err as Error).message}`, { cause: err });
+    }
     return rebuild(res.status, contentType, location, body);
   };
 }
