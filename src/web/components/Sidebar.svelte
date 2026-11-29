@@ -7,7 +7,8 @@
   import { session } from "../lib/session.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
   import { users } from "../lib/users.svelte.ts";
-  import { cn, sourceStateLabel, sourceTone } from "../lib/ui.ts";
+  import { isPaused, sourceStatus } from "../lib/saved-crawl.ts";
+  import { cn } from "../lib/ui.ts";
   import { UNGROUPED_KEY, loadCollapsed, saveCollapsed, sidebarSections } from "../lib/sidebar-groups.ts";
 
   // Glass sidebar: the navigation layer above content (HIG Materials > Liquid Glass).
@@ -29,11 +30,11 @@
 
   function subline(s: SourceInfo): string {
     if (s.state === "preparing") return [s.latest?.phase, s.latest?.progress].filter(Boolean).join(" ") || "Starting";
-    if (s.state === "ready") {
+    if (s.state === "ready" && !isPaused(s)) {
       const passages = s.activeGeneration?.stats.passages;
       return typeof passages === "number" ? `${passages.toLocaleString("en-US")} passages` : "Ready";
     }
-    return sourceStateLabel(s.state);
+    return sourceStatus(s).label;
   }
 
   // Sources grouped under disclosure headings (HIG Sidebars: group hierarchy with disclosure controls).
@@ -62,7 +63,7 @@
       {@const active = nav.shown === "source" && nav.sourceId === s.id}
       <li>
         <button type="button" class={cn(itemClass(active), "h-10")} aria-current={active ? "page" : undefined} onclick={() => nav.openSource(s.id)} data-source={s.id} title={s.title ? s.id : undefined}>
-          <StatusDot tone={sourceTone(s.state)} class={active ? "ring-2 ring-white" : ""} />
+          <StatusDot tone={sourceStatus(s).tone} class={active ? "ring-2 ring-white" : ""} />
           <span class="min-w-0 flex-1">
             <span class="block truncate font-medium"
               >{#if s.title}{s.title}{:else}{s.library}{#if s.version}<span class="ml-1 text-[11px] font-normal">{s.version}</span>{/if}{/if}</span

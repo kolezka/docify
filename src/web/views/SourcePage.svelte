@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, ExternalLink, Link, X } from "@lucide/svelte";
+  import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, ExternalLink, Link, Pause, X } from "@lucide/svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
   import Row from "../components/Row.svelte";
@@ -11,9 +11,10 @@
   import { api, ApiError, downloadArtifact, errorText, type SourceInfo } from "../lib/api.ts";
   import { ago, fraction, graphCoverage } from "../lib/format.ts";
   import { nav } from "../lib/nav.svelte.ts";
+  import { cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
   import { session } from "../lib/session.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
-  import { button, capsule, capsuleButton, cn, footnote, input, isPatternField, notice, patternError, patternLines, popup, sourceStateLabel, sourceTone, textArea, type PatternField } from "../lib/ui.ts";
+  import { button, capsule, capsuleButton, cn, footnote, input, isPatternField, notice, patternError, patternLines, popup, textArea, type PatternField } from "../lib/ui.ts";
 
   type Crawl4aiSettings = NonNullable<SourceInfo["crawl4ai"]>;
 
@@ -32,6 +33,9 @@
   let error = $state("");
   let menuOpen = $state(false);
   let confirmRemove = $state(false);
+  let confirmCancel = $state(false);
+  let confirmStartOver = $state(false);
+  let confirmDiscard = $state(false);
   let showAllMissing = $state(false);
   let editingCrawl4ai = $state(false);
   let stream = $state("");
@@ -62,6 +66,9 @@
       error = "";
       menuOpen = false;
       confirmRemove = false;
+      confirmCancel = false;
+      confirmStartOver = false;
+      confirmDiscard = false;
       showAllMissing = false;
       cronDraft = null;
       cronError = "";
@@ -96,6 +103,13 @@
     s?.state === "ready" ? "Update" : s?.state === "failed" ? "Retry" : s?.state === "stale" ? "Prepare Again" : "Prepare",
   );
   const noGraphLabel = $derived(s?.state === "ready" ? "Update Without Graph" : "Prepare Without Graph");
+  const saved = $derived(s?.savedCrawl ?? null);
+  const savedPages = $derived(saved?.status === "ok" ? pagesText(saved.pages) : null);
+  const line = $derived(preparing ? null : savedCrawlLine(saved));
+  // A paused crawl replaces the failure notice; pages kept by a failed one are named inside it; anything else stands alone.
+  const pausedLine = $derived(s && isPaused(s) ? line : null);
+  const failureLine = $derived(!pausedLine && failure && saved?.status === "ok" ? line : null);
+  const ownLine = $derived(!pausedLine && !failureLine ? line : null);
 
   async function run(action: () => Promise<unknown>): Promise<boolean> {
     actionBusy = true;
@@ -117,6 +131,32 @@
     menuOpen = false;
     const body = graphOnly ? { graphOnly, ...(force ? { force } : {}) } : { graph };
     run(() => api(`${path}/prepare`, { method: "POST", body }));
+  }
+
+  function continueCrawl(graph: boolean) {
+    menuOpen = false;
+    run(() => api(`${path}/prepare`, { method: "POST", body: { resume: true, graph } }));
+  }
+
+  function startOver() {
+    menuOpen = false;
+    run(() => api(`${path}/prepare`, { method: "POST", body: { restart: true } }));
+  }
+
+  function pause() {
+    menuOpen = false;
+    run(() => api(`${path}/pause`, { method: "POST", body: {} }));
+  }
+
+  function discard() {
+    menuOpen = false;
+    run(() => api(`${path}/crawl`, { method: "DELETE", body: {} }));
+  }
+
+  function openConfirm(action: "startOver" | "discard") {
+    menuOpen = false;
+    if (action === "startOver") confirmStartOver = true;
+    else confirmDiscard = true;
   }
 
   async function generateSummary() {
@@ -343,9 +383,19 @@
     <!-- Members read a source; preparing, crawler settings and removal are for administrators. -->
     <span class={capsule({ class: cn("relative", !session.admin && "hidden") })} bind:this={menuRoot}>
       {#if preparing}
-        <button type="button" class={capsuleButton()} disabled={busy} onclick={cancel}><X size={14} />Cancel</button>
+        <!-- Pause keeps the pages fetched so far; Cancel discards them (HIG Progress indicators). -->
+        {#if canPause(s)}
+          <button type="button" class={capsuleButton()} disabled={busy} onclick={pause}><Pause size={14} />Pause</button>
+        {/if}
+        <button type="button" class={capsuleButton()} disabled={busy} onclick={() => (cancelNeedsConfirm(s) ? (confirmCancel = true) : cancel())}><X size={14} />Cancel</button>
       {:else}
-        <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => prepare(true)}>{primaryLabel}</button>
+        {#if saved?.status === "ok"}
+          <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => continueCrawl(true)}>Continue</button>
+        {:else if saved?.status === "unreadable"}
+          <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => openConfirm("startOver")}>Start Over</button>
+        {:else}
+          <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => prepare(true)}>{primaryLabel}</button>
+        {/if}
         <button
           type="button"
           class={capsuleButton({ class: "min-w-0 rounded-l-none pr-2.5 pl-1.5" })}
@@ -357,9 +407,14 @@
         >
         {#if menuOpen}
           <div role="menu" class="absolute top-[calc(100%+6px)] right-0 z-20 min-w-[220px] rounded-[10px] border border-sep bg-surface p-1 shadow-float">
-            <button type="button" role="menuitem" class="flex h-7 w-full items-center rounded-md px-2.5 text-left text-[13px] text-label hover:bg-accent hover:text-white" onclick={() => prepare(false)}
-              >{noGraphLabel}</button
-            >
+            {#if saved?.status === "ok"}
+              <button type="button" role="menuitem" class="flex h-7 w-full items-center rounded-md px-2.5 text-left text-[13px] text-label hover:bg-accent hover:text-white" onclick={() => continueCrawl(false)}>Continue Without Graph</button
+              >
+            {:else if !saved}
+              <button type="button" role="menuitem" class="flex h-7 w-full items-center rounded-md px-2.5 text-left text-[13px] text-label hover:bg-accent hover:text-white" onclick={() => prepare(false)}
+                >{noGraphLabel}</button
+              >
+            {/if}
             {#if s.graphRetry}
               <button
                 type="button"
@@ -374,6 +429,16 @@
                 title="Reuses the collected documents and embeddings, but calls the model again without Graphify's extraction cache. May incur additional costs. Keeps the incomplete-graph protection."
                 class="flex min-h-7 w-full items-center rounded-md px-2.5 py-1 text-left text-[13px] text-label hover:bg-accent hover:text-white"
                 onclick={() => prepare(true, true, true)}>Retry Graph Only without Cache</button
+              >
+            {/if}
+            {#if saved}
+              <!-- Destructive items come last and ask first (HIG Menus, Pull-down buttons). -->
+              {#if saved.status === "ok" || s.graphRetry}<div role="separator" class="mx-2.5 my-1 h-px bg-sep/60"></div>{/if}
+              {#if saved.status === "ok"}
+                <button type="button" role="menuitem" class="flex h-7 w-full items-center rounded-md px-2.5 text-left text-[13px] text-bad-text hover:bg-bad-fill hover:text-white" onclick={() => openConfirm("startOver")}>Start Over</button
+                >
+              {/if}
+              <button type="button" role="menuitem" class="flex h-7 w-full items-center rounded-md px-2.5 text-left text-[13px] text-bad-text hover:bg-bad-fill hover:text-white" onclick={() => openConfirm("discard")}>Discard Saved Pages</button
               >
             {/if}
           </div>
@@ -401,7 +466,7 @@
         {#if s.title}{s.title}<span class="font-mono text-[17px] font-normal text-label2">{s.id}</span>{:else}{s.library}{#if s.version}<span class="font-mono text-[17px] font-normal text-label2">{s.version}</span>{/if}{/if}
       </h1>
       <div class="mt-1.5 flex min-w-0 items-center gap-2 text-[13px] text-label2">
-        <StatusChip tone={sourceTone(s.state)} label={sourceStateLabel(s.state)} />
+        <StatusChip {...sourceStatus(s)} />
         <span aria-hidden="true">·</span>
         {#if s.kind !== "local"}
           <Link size={13} class="shrink-0 text-label3" aria-hidden="true" />
@@ -501,13 +566,25 @@
           </div>
           <p class="mt-1.5 font-mono text-[12px] text-label2">{progressText || "starting"}</p>
         </section>
+      {:else if pausedLine}
+        <div class={notice({ class: "mt-6" })} role="status">
+          <StatusIcon tone="info" class="mt-0.5" />
+          <span title={pausedLine.title ?? undefined}>{pausedLine.text}</span>
+        </div>
       {:else if failure}
         <div class={notice({ tone: s.state === "stale" ? "warn" : "bad", class: "mt-6" })} role="status">
           <StatusIcon tone={s.state === "stale" ? "warn" : "bad"} class="mt-0.5" />
           <div class="min-w-0">
             <p class="font-medium">{s.state === "stale" ? "The last update stopped. The previous generation still serves searches." : "Preparation failed."}</p>
             <p class="mt-1 font-mono text-[12px] break-words whitespace-pre-wrap">{failure}</p>
+            {#if failureLine}<p class="mt-1" title={failureLine.title ?? undefined}>{failureLine.text}</p>{/if}
           </div>
+        </div>
+      {/if}
+      {#if ownLine}
+        <div class={notice({ tone: ownLine.tone, class: failure ? "mt-2" : "mt-6" })} role="status">
+          <StatusIcon tone={ownLine.tone} class="mt-0.5" />
+          <span title={ownLine.title ?? undefined}>{ownLine.text}</span>
         </div>
       {/if}
 
@@ -546,7 +623,7 @@
           </Row>
         </Group>
         <SourceTree sourceId={s.id} generation={g.id} />
-      {:else if !preparing && !failure}
+      {:else if !preparing && !failure && !saved}
         <div class={notice({ class: "mt-6" })}>
           <StatusIcon tone="info" class="mt-0.5" />
           <span>Not prepared yet. {primaryLabel} downloads, indexes and embeds the documentation so agents can search it.</span>
@@ -738,5 +815,26 @@
     message={`Every generation and snapshot of ${s.id} is deleted from the store. Agents can no longer search it. This cannot be undone.`}
     confirmLabel="Remove Source"
     onconfirm={remove}
+  />
+  <ConfirmDialog
+    bind:open={confirmCancel}
+    title="Discard the saved pages?"
+    message={`Cancelling deletes the ${savedPages ?? "pages"} fetched so far. Pause keeps them.`}
+    confirmLabel="Discard Pages"
+    onconfirm={cancel}
+  />
+  <ConfirmDialog
+    bind:open={confirmStartOver}
+    title="Start over and discard the saved pages?"
+    message={savedPages ? `Starting over deletes the ${savedPages} saved so far. The crawl begins again from the first page.` : "Starting over deletes the saved pages. The crawl begins again from the first page."}
+    confirmLabel="Start Over"
+    onconfirm={startOver}
+  />
+  <ConfirmDialog
+    bind:open={confirmDiscard}
+    title="Discard the saved pages?"
+    message={savedPages ? `Discarding deletes the ${savedPages} saved so far. The next preparation starts from the first page.` : "Discarding deletes the saved pages. The next preparation starts from the first page."}
+    confirmLabel="Discard Pages"
+    onconfirm={discard}
   />
 {/if}
