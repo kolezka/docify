@@ -100,6 +100,8 @@ export function createApi(deps: ApiDeps) {
   const workers = new Map<string, Promise<void>>();
   // Cancelled prepares whose saved crawl goes once the child has settled and released the lease.
   const discardAfter = new Set<string>();
+  // The options each running prepare was started with; a graph-only retry is never pausable.
+  const started = new Map<string, { graphOnly?: boolean }>();
   function startPrepare(id: string, options: { graph?: boolean; graphOnly?: boolean; force?: boolean; resume?: boolean; restart?: boolean } = {}) {
     if (running.has(id)) throw new DocifyError("busy", `${id} already has a running operation`);
     // In the parent: an error from the child arrives without its code.
@@ -107,6 +109,7 @@ export function createApi(deps: ApiDeps) {
     const controller = new AbortController();
     const job = launchPrepare({ id, config: docify.config, options }, controller.signal);
     running.set(id, controller);
+    started.set(id, { graphOnly: options.graphOnly });
     const done = job.done.finally(() => {
       try {
         if (discardAfter.has(id)) docify.discardSavedCrawl(id);
@@ -114,6 +117,7 @@ export function createApi(deps: ApiDeps) {
         docify.logs.append(id, `could not discard the saved crawl after cancel: ${err instanceof Error ? err.message : err}`, "system", "warn");
       } finally {
         discardAfter.delete(id);
+        started.delete(id);
         running.delete(id);
         workers.delete(id);
       }
@@ -627,6 +631,8 @@ export function createApi(deps: ApiDeps) {
       const source = docify.requireSource(id);
       // As cancel answers it; not_running is not in STATUS_BY_CODE, which would make it a 400.
       if (!workers.has(id)) return json({ error: "no prepare running", code: "not_running" }, 409);
+      if (discardAfter.has(id)) throw new DocifyError("not_pausable", `${id} is being cancelled; a cancel already in progress discards the saved pages`);
+      if (started.get(id)?.graphOnly) throw new DocifyError("not_pausable", `${id} is retrying its graph; a graph-only retry cannot be paused`);
       const latest = docify.generations(id)[0];
       // Before the child inserts its staging row it is still collecting.
       const phase = latest?.status === "staging" ? latest.phase : "collect";
