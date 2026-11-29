@@ -13,8 +13,9 @@
 ## Global Constraints
 
 - No schema change, no `PIPELINE_VERSION` bump, no new dependency.
-- `crawl()` in `src/core/collect.ts` is not edited. Two unmerged branches rewrite it (`shared-crawl-pool`) and move the web prepare into a child process (`web-prepare-workers`).
+- `crawl()` in `src/core/collect.ts` is not edited. Since this plan was written it fetches concurrently through `CrawlPool` (#85), and the web UI prepares in a child process (`src/web/prepare-worker.ts`, #82). The branch contains both (merge `4dedc82` of `main` at `aa80d23`); line numbers below were refreshed against that tree.
 - A fetcher wrapper passes every argument through to the wrapped fetcher and keeps no state that assumes one call at a time.
+- Requests of one crawl overlap, so a test picks a request by its URL, never by its call number, and never asserts the order of requests. A `<route>.md` probe that throws does not fail a crawl; a test that needs a failing request throws on the page URL.
 - Queries never write. `sources()` may read `crawl.json` and nothing else of a saved crawl.
 - Only the holder of the source's lease writes or deletes a saved crawl. `recoverInterrupted()` never touches `crawls/`.
 - Paths are built from `config.home`. Entry file names are a SHA-256 of the URL, never the URL's path.
@@ -150,7 +151,7 @@ export type Page = string | { status: number; location?: string; body?: string; 
 export function chain(n: number): Record<string, Page>;       // "" links to p1..pn, each page is small distinct HTML
 export function fakeSite(pages: Record<string, Page>): {
   fetcher: Fetcher; calls: string[]; answered: string[];
-  before(hook: (url: string, n: number) => void | Promise<void>): void;   // n = calls made before this one
+  before(hook: (url: string, n: number) => void | Promise<void>): void;   // n = calls made before this one; crawl requests overlap, so tests choose by url
 };
 export function embedServer(): { config: Record<string, unknown>; stop(): void };  // Bun.serve answering /api/embed with 4-dim vectors; config = ollama settings for newDocify
 ```
@@ -219,7 +220,7 @@ test("a damaged entry is an error, not a fetch", async () => { /* corrupt the en
 ### Task 3: Prepare records, continues and starts over
 
 **Files:**
-- Modify: `src/core/docify.ts` (`PrepareOptions` near :153, `prepare` :625, `prepareLocked` :640-698, `failGeneration` :870, `afterActivation` :900, `collectUrl` :1014, `removeSource` :501)
+- Modify: `src/core/docify.ts` (`PrepareOptions` :154, `prepare` :627, `prepareLocked` :642, `failGeneration` :872, `afterActivation` :902, `collectUrl` :1016, `removeSource` :503)
 - Test: `tests/crawl-resume.test.ts`
 
 **Interfaces:**
@@ -252,12 +253,12 @@ class Docify {
 - `crawl()` swallows any error of the `<route>.md` probe (`src/core/collect.ts:174-186`). A `SavedCrawlReadError` or a failed entry write that happens there must still fail the prepare: `collectUrl` remembers the first such error from its wrappers and throws it after `crawl()` returns or throws.
 - `recoverInterrupted` is not edited.
 
-- [ ] **Step 1: Write the failing tests** in `tests/crawl-resume.test.ts`. Shared helpers in the file: `store()` returns `{ d, id, home }` for a `url` source at `SITE` with `crawlProvider: "builtin"` on `newDocify(home, embed.config)`; `docs(d, gen)` returns `d.db.query("SELECT path, raw_sha256 FROM documents WHERE generation_id = ? ORDER BY path").all(gen)`; `pausedAt(n, pages)` prepares with a fetcher that aborts the controller before call `n` and returns `{ d, id, home, first }`.
+- [ ] **Step 1: Write the failing tests** in `tests/crawl-resume.test.ts`. Shared helpers in the file: `store()` returns `{ d, id, home }` for a `url` source at `SITE` with `crawlProvider: "builtin"` on `newDocify(home, embed.config)`; `docs(d, gen)` returns `d.db.query("SELECT path, raw_sha256 FROM documents WHERE generation_id = ? ORDER BY path").all(gen)`; `pausedAt(path, pages)` prepares with a fetcher that aborts the controller when the page `SITE + path` is asked for (so that page is never answered) and returns `{ d, id, home, first }`.
 
 ```ts
 test("continue fetches only what is missing and gives the same documents", async () => {
   const whole = store(); const w = await whole.d.prepare(whole.id, { graph: false, fetcher: fakeSite(chain(8)).fetcher });
-  const { d, id, home, first } = await pausedAt(4, chain(8));
+  const { d, id, home, first } = await pausedAt("p4", chain(8));
   expect(d.savedCrawl(id)).toMatchObject({ held: true });
   expect(d.savedCrawl(id)!.pages).toBeGreaterThan(0);
   const startedAt = d.savedCrawl(id)!.startedAt;
@@ -275,14 +276,14 @@ test("a pause during embed keeps the saved crawl and continue asks the site noth
   /* abort in onPhase when phase === "embed"; then resume with a fresh fakeSite; expect(second.calls).toEqual([]) and status activated */
 });
 test("a 500 page is asked again and lands in the result", async () => {
-  /* pages: chain(4) with p2 = { status: 500 }; pause before the last call; resume with p2 healthy; docs contain "p2"; second.calls includes SITE + "p2" */
+  /* pages: chain(4) with p2 = { status: 500 }; pause when p4 is asked for; resume with p2 healthy; docs contain "p2"; second.calls includes SITE + "p2" */
 });
 test("a thrown request fails the prepare, leaves the crawl not held, and continue fetches from that page", async () => {
-  /* before(): throw new Error("socket hang up") on call 3; rejects.toThrow("socket hang up");
-     expect(d.savedCrawl(id)).toMatchObject({ held: false }); resume: second.calls[0] is the URL that threw; status activated */
+  /* before(): throw new Error("socket hang up") when SITE + "p2" is asked for; rejects.toThrow("socket hang up");
+     expect(d.savedCrawl(id)).toMatchObject({ held: false }); resume: second.calls contains SITE + "p2" and no URL of first.answered; status activated */
 });
 test("a held saved crawl refuses a plain prepare; restart starts from zero", async () => {
-  const { d, id } = await pausedAt(4, chain(8));
+  const { d, id } = await pausedAt("p4", chain(8));
   await expect(d.prepare(id, { graph: false, fetcher: fakeSite(chain(8)).fetcher })).rejects.toMatchObject({ code: "crawl_saved" });
   expect(() => d.assertPreparable(id, {})).toThrow(expect.objectContaining({ code: "crawl_saved", message: expect.stringContaining("--resume") }));
   expect(d.savedCrawl(id)).not.toBeNull();                                  // the refusal deleted nothing
@@ -374,7 +375,7 @@ test("a changed provider or wait setting refuses continue", async () => {
 **Interfaces:**
 - Consumes: `Docify.savedCrawl` (Task 3).
 - Produces: `SourceInfo.savedCrawl: null | { status: "ok"; held: boolean; pages: number; startedAt: string } | { status: "unreadable" }`, set in `sources()`. `state` and `renderSources()` do not change. `refreshDueSources` needs no edit: the refused prepare is already logged as a warning.
-- `tests/helpers/prepare-child.ts` gains mode `crawl`: argv `<home> <source-id> crawl <embed-url>`; it prepares with `fakeSite(chain(8))` and, before call 5, prints `HANGING` and never returns.
+- `tests/helpers/prepare-child.ts` gains mode `crawl`: argv `<home> <source-id> crawl <embed-url>`; it prepares with `fakeSite(chain(8))` and, when the page `p4` is asked for, prints `HANGING` and never returns.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -452,20 +453,24 @@ test("an import moves the saved crawl aside with the old store", async () => {
 ### Task 7: HTTP API
 
 **Files:**
-- Modify: `src/web/api.ts` (:23 `STATUS_BY_CODE`, :571-603), `src/web/api-schemas.ts` (:96 source schema, :171 `PrepareBody`)
+- Modify: `src/web/api.ts` (:24 `STATUS_BY_CODE`, :99-110 `startPrepare`, :583-609 prepare and cancel routes), `src/web/prepare-worker.ts` (`Options`), `src/web/api-schemas.ts` (source schema next to `graphRetry`, `PrepareBody`), `tests/helpers/crawl-site.ts` (`liveSite`)
 - Test: `tests/web-api.test.ts`
 
 **Interfaces:**
 - Consumes: `assertPreparable`, `discardSavedCrawl`, `savedCrawl`, `PrepareOptions.resume|restart`.
+- The web prepare runs in a child process (`launchPrepare` in `src/web/prepare-worker.ts`): the parent holds the abort controller in `running` and the settled promise in `workers`; the child holds the source's lease and writes the saved crawl. The parent never writes a saved crawl while the child lives.
 - Produces:
   - `STATUS_BY_CODE` gains `crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500`.
-  - `PrepareBody` gains `resume` and `restart` (boolean, default false). The prepare route calls `docify.assertPreparable(id, { resume, restart, graphOnly })` after `busyGuard` and before it starts the prepare and answers 202.
-  - `POST /api/sources/{id}/pause` (admin): 409 `not_running` when nothing runs; 409 `not_pausable` when the source is not `url` or its latest phase is not `collect`, `normalize` or `embed`; else aborts and answers `{ paused: true }`.
-  - `POST /api/sources/{id}/cancel`: as today, and the saved crawl is discarded once the prepare has settled, before the id leaves `running` (a set of ids to discard, read in the prepare promise's `finally`; a failed discard is logged, never thrown).
+  - `Options` in `src/web/prepare-worker.ts` and the options of `startPrepare` gain `resume?: boolean; restart?: boolean`; the child passes them to `prepare` as it passes the others.
+  - `startPrepare(id, options)` calls `docify.assertPreparable(id, options)` after its `busy` check and before `launchPrepare`. Both callers pass through it: the prepare route (so the refusal is in the response, not after the 202) and the scheduled refresh in `src/web/server.ts:435` (so a held saved crawl is skipped and `refreshDueSources` logs the warning).
+  - `PrepareBody` gains `resume` and `restart` (boolean, default false), passed to `startPrepare`.
+  - `POST /api/sources/{id}/pause` (admin): 409 `not_running` when `workers` has no entry for the id (a running summary is not a prepare); 409 `not_pausable` when the source is not `url` or its latest generation's phase is not `collect`, `normalize` or `embed`; else aborts and answers `{ paused: true }`.
+  - `POST /api/sources/{id}/cancel`: as today, and when the id has a worker it joins a set of ids to discard. `startPrepare`'s `done.finally` reads that set after the child has settled (it has released the lease by then) and calls `docify.discardSavedCrawl(id)` before the id leaves `running`; a failed discard is logged with `docify.logs.append(id, ..., "system", "warn")`, never thrown. `stopWorkers()` aborts without discarding: stopping the server is a pause.
   - `DELETE /api/sources/{id}/crawl` (admin): `busyGuard`, then `{ discarded: docify.discardSavedCrawl(id) }`.
   - The source schema gains `savedCrawl` matching `SourceInfo.savedCrawl`; members receive it unchanged (it holds no path and no error text).
+  - `tests/helpers/crawl-site.ts` gains `liveSite(pages: Record<string, Page>): { url: string; requests: string[]; hold(path: string): () => void; stop(): void }`: a `Bun.serve` site on 127.0.0.1 serving the same page records under `/docs/`, also answering `POST /api/embed` as `embedServer()` does. `hold(path)` makes requests for that page wait until the returned function is called.
 
-- [ ] **Step 1: Write the failing tests.** The API has no fetcher hook, so each test wraps the store's prepare before `startServer`: `const real = d.prepare.bind(d); spyOn(d, "prepare").mockImplementation((sid, o = {}) => real(sid, { ...o, graph: false, fetcher: site.fetcher }));` and blocks the crawl with `site.before(...)`.
+- [ ] **Step 1: Write the failing tests.** The child process fetches for real, so a spy on the parent's `prepare` reaches nothing. Each test uses `liveSite(chain(8))`, a store created with `newDocify(home, { embeddingProvider: "ollama", embeddingUrl: site.url, embeddingModel: "test", embeddingDims: 4, embeddingQueryPrefix: "" })` (the child receives this config), a source whose locator is `site.url + "/docs/"`, and bodies with `graph: false`. A test waits for a state with a bounded poll on `GET /api/sources`, as `tests/web.test.ts:116-167` does.
 
 ```ts
 test("a plain prepare over a held saved crawl answers 409 in the response", async () => {
@@ -476,11 +481,20 @@ test("a plain prepare over a held saved crawl answers 409 in the response", asyn
 test("resume without a saved crawl answers 409 not_resumable; resume with one answers 202", async () => { /* both bodies { resume: true } */ });
 test("restart answers 202 and discards first", async () => { /* body { restart: true } */ });
 test("pause keeps the saved crawl, cancel discards it once the prepare settled", async () => {
-  /* run a prepare that blocks in collect after 3 pages; POST pause: 200 { paused: true }; wait until not preparing; savedCrawl held.
-     run resume blocked again; POST cancel: 200; wait until not preparing; savedCrawl null and no <home>/crawls/<id> */
+  /* site.hold("p4"); POST prepare; wait until site.requests contains the p4 URL; POST pause: 200 { paused: true }; wait until not preparing; savedCrawl held with pages >= 1.
+     site.hold("p6"); POST prepare { resume: true }; wait for the p6 request; POST cancel: 200; wait until not preparing; savedCrawl null and no <home>/crawls/<id> */
+});
+test("stopping the server while a crawl runs keeps the saved crawl held", async () => {
+  /* site.hold("p4"); POST prepare; wait for the p4 request; await server.stop(true); a new newDocify(home) reads savedCrawl(id) as held */
+});
+test("a scheduled refresh skips a held saved crawl and says so in the log", async () => {
+  /* paused as above; refreshDueSources(d, <due minute>, async sid => api.startPrepare(sid)) through the server's own tick or the exported app;
+     no child starts (site.requests unchanged), the source's log holds a warn line starting "Scheduled refresh:" that names --resume */
 });
 test("pause and cancel with nothing running answer 409 not_running and keep the saved crawl", async () => { /* twice each */ });
-test("pause in the graph phase answers 409 not_pausable", async () => { /* latest generation row set to phase graph, controller present */ });
+test("pause in the graph phase answers 409 not_pausable", async () => {
+  /* site.hold("p4"); POST prepare; wait for the p4 request; d.db: set the staging generation's phase to 'graph'; POST pause: 409 not_pausable; POST cancel to finish */
+});
 test("discard deletes and is idempotent", async () => { /* DELETE: { discarded: true } then { discarded: false } */ });
 test("the pause route is refused for a member and for a GET", async () => {
   /* accounts server as in tests/accounts-web.test.ts: member POST answers 403; GET on the path answers 404 or 405 and nothing is aborted */
@@ -530,11 +544,11 @@ The Ctrl+C message has no automated test (it needs a live site); it is checked b
 ### Task 9: Web UI
 
 **Files:**
-- Modify: `src/web/views/SourcePage.svelte` (:79-142 script, :344-382 toolbar, dialogs at the end), `src/web/lib/api.ts` (`SourceInfo` type)
+- Modify: `src/web/views/SourcePage.svelte` (:79-142 script, :344-382 toolbar, dialogs at the end). `src/web/lib/api.ts` re-exports `SourceInfo` from the core and needs no edit.
 - Test: `tests/web-prepare-actions.test.ts`
 
 **Interfaces:**
-- Consumes: the routes and `savedCrawl` field of Task 7.
+- Consumes: the routes and `savedCrawl` field of Task 7. The source list reaches the page as WebSocket deltas (`src/web/live-server.ts`, every 500 ms), not by polling, so the page needs no refresh logic of its own for the new field.
 - Produces, in `SourcePage.svelte` (the existing `prepare(graph, graphOnly, force)` keeps its signature and bodies):
 
 ```ts
@@ -595,8 +609,8 @@ function discard()                       // DELETE `${path}/crawl`
 | pause refused for a member (Task 7) | the pause route is registered with `member()` |
 | an import moves the saved crawl aside (Task 6) | `CRAWL_DIR` removed from the list |
 
-- [ ] **Step 3: Full gates.** `bun test` and `bun run typecheck`, each with its own exit code. Report totals from the runner's summary line. Failures with `ModelNotPreparedError` are a missing model; compare the list with the same run on `main` at `29b3d78`.
-- [ ] **Step 4: Trial merges.** In a scratch worktree made from this branch's head, `git merge --no-commit` with `shared-crawl-pool`, then separately with `web-prepare-workers`, then both. For each: list conflicts, resolve only in the scratch worktree, run `bun test tests/crawl-record.test.ts tests/crawl-resume.test.ts tests/web-api.test.ts` and `bun run typecheck`. Record the result in `docs/verification.md`, then remove the scratch worktree. Nothing from it is pushed.
+- [ ] **Step 3: Full gates.** `bun test` and `bun run typecheck`, each with its own exit code. Report totals from the runner's summary line. Failures with `ModelNotPreparedError` are a missing model. The baseline at merge `4dedc82` is 523 pass, 1 fail of 524: `tests/document-polling.test.ts` expects the source list to be polled, and `main` replaced polling with live updates (#84) after that test was written (#83). It fails the same way on `main` alone and is not this branch's to fix; the gate is "no failure other than that one".
+- [ ] **Step 4: Current `main`.** Both branches this step was written for are merged. Instead: `git fetch origin main`; if `origin/main` moved past `aa80d23`, merge it into the branch, resolve, and rerun Step 3. Record the head that was tested in `docs/verification.md`.
 - [ ] **Step 5: Ctrl+C by hand.** `bun src/cli.ts prepare <id>` against the slow local site, press Ctrl+C, confirm the three lines of Task 8, then `--resume`.
 - [ ] **Step 6: Commit** `docs: describe crawl pause and resume`
 
