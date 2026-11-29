@@ -1,11 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { refreshDueSources } from "../src/core/refresh.ts";
+import { createApi } from "../src/web/api.ts";
 import { startServer } from "../src/web/server.ts";
+import { chain, liveSite } from "./helpers/crawl-site.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
 
-const cleanup: (() => void)[] = [];
-afterEach(() => {
-  for (const fn of cleanup.splice(0)) fn();
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const fn of cleanup.splice(0)) await fn();
 });
 
 async function setup() {
@@ -157,3 +161,302 @@ test("guards answer before validation, and wrong body types keep their codes", a
   expect([unknown.status, await unknown.text()]).toEqual([404, "not found"]);
   expect((await call("/api/status")).status).toBe(200);
 });
+
+// Bounded poll; fails with what it waited for.
+async function until(ready: () => boolean | Promise<boolean>, what: string, ms = 15000) {
+  const deadline = Date.now() + ms;
+  while (!(await ready())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(20);
+  }
+}
+
+// A URL source over a live site; the web prepare crawls it from a child process.
+async function crawlSetup() {
+  const site = liveSite(chain(8));
+  const home = tempDir();
+  const d = newDocify(home, { embeddingProvider: "ollama", embeddingUrl: site.url, embeddingModel: "test", embeddingDims: 4, embeddingQueryPrefix: "" });
+  const server = await startServer(0, { docify: d, quiet: true, project: tempDir("docify-project-"), token: "a".repeat(32) });
+  cleanup.push(async () => {
+    await server.stop(true);
+    site.stop();
+    d.close();
+  });
+  const id = d.addSource({ library: "site", version: "1", kind: "url", locator: `${site.url}/docs/`, crawlProvider: "builtin" }).id;
+  const enc = encodeURIComponent(id);
+  const call = async (path: string, method = "GET", body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${server.port}${path}`, {
+      method,
+      headers: { "x-docify-token": server.token!, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json().catch(() => null) as any };
+  };
+  const page = (name: string) => `${site.url}/docs/${name}`;
+  const source = async () => (await call("/api/sources")).data.find((s: { id: string }) => s.id === id);
+  const requested = (name: string, from = 0) => until(() => site.requests.slice(from).includes(page(name)), `the request for ${name}`);
+  // Not preparing and no operation left in the server, so a discard after cancel has run.
+  const idle = () => until(async () => (await source()).state !== "preparing" && !(await call("/api/status")).data.running.includes(id), `${id} to settle`);
+  // A crawl aborted in this process while p4 is asked for: held, like a pause, without the pause route.
+  const paused = async () => {
+    const release = site.hold("p4");
+    const controller = new AbortController();
+    const prepare = d.prepare(id, { graph: false, signal: controller.signal });
+    const settled = prepare.catch(() => {});
+    // A failed setup must not leave this prepare running against a closed store.
+    cleanup.unshift(async () => {
+      controller.abort();
+      await settled;
+    });
+    await requested("p4");
+    controller.abort();
+    await expect(prepare).rejects.toMatchObject({ code: "cancelled" });
+    release();
+    expect((await source()).savedCrawl).toMatchObject({ status: "ok", held: true });
+  };
+  return { site, home, d, server, id, enc, call, source, requested, idle, paused };
+}
+
+// An app of its own over the store, so a test can drive startPrepare and the routes with no socket between them:
+// only microtasks pass between two calls, and a child process cannot settle in that time.
+function ownApp(d: ReturnType<typeof newDocify>) {
+  const app = createApi({ docify: d, project: tempDir("docify-project-"), sourceRoots: [], guard: () => null, noTimeout: () => {} });
+  cleanup.unshift(() => app.stopWorkers());
+  const post = async (path: string, body: unknown = {}) => {
+    const res = await app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: res.status, data: (await res.json().catch(() => null)) as any };
+  };
+  const running = async (): Promise<string[]> => (await (await app.request("/api/status")).json()).running;
+  return { app, post, running };
+}
+
+test("a plain prepare over a held saved crawl answers 409 in the response", async () => {
+  const { id, enc, call, source, paused } = await crawlSetup();
+  await paused();
+  const r = await call(`/api/sources/${enc}/prepare`, "POST", {});
+  expect(r.status).toBe(409);
+  expect(r.data.code).toBe("crawl_saved");
+  expect((await source()).savedCrawl).toMatchObject({ status: "ok", held: true });
+  expect((await call("/api/status")).data.running).not.toContain(id);
+}, 30000);
+
+test("resume without a saved crawl answers 409 not_resumable; resume with one answers 202", async () => {
+  const { enc, call, source, idle, paused } = await crawlSetup();
+  const none = await call(`/api/sources/${enc}/prepare`, "POST", { graph: false, resume: true });
+  expect([none.status, none.data?.code]).toEqual([409, "not_resumable"]);
+  await paused();
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false, resume: true })).status).toBe(202);
+  await idle();
+  expect(await source()).toMatchObject({ state: "ready", savedCrawl: null });
+}, 30000);
+
+test("restart answers 202 and discards first", async () => {
+  const { site, enc, call, source, idle, paused } = await crawlSetup();
+  await paused();
+  // The start page is saved; only a crawl that dropped it asks the site for it again.
+  const mark = site.requests.length;
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false, restart: true })).status).toBe(202);
+  await idle();
+  expect(site.requests.slice(mark)).toContain(`${site.url}/docs/`);
+  expect(await source()).toMatchObject({ state: "ready", savedCrawl: null });
+}, 30000);
+
+test("pause keeps the saved crawl, cancel discards it once the prepare settled", async () => {
+  const { site, home, id, enc, call, source, requested, idle } = await crawlSetup();
+  const releaseP4 = site.hold("p4");
+  // Held from the start, so p6 is not saved by the first run and the continued crawl asks for it.
+  const releaseP6 = site.hold("p6");
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false })).status).toBe(202);
+  await requested("p4");
+  expect(await call(`/api/sources/${enc}/pause`, "POST", {})).toEqual({ status: 200, data: { paused: true } });
+  await idle();
+  const kept = (await source()).savedCrawl;
+  expect(kept).toMatchObject({ status: "ok", held: true });
+  expect(kept.pages).toBeGreaterThanOrEqual(1);
+  releaseP4();
+  const mark = site.requests.length;
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false, resume: true })).status).toBe(202);
+  await requested("p6", mark);
+  expect(await call(`/api/sources/${enc}/cancel`, "POST", {})).toEqual({ status: 200, data: { cancelled: true } });
+  await idle();
+  releaseP6();
+  expect((await source()).savedCrawl).toBeNull();
+  expect(existsSync(join(home, "crawls", id))).toBe(false);
+}, 30000);
+
+test("stopping the server while a crawl runs keeps the saved crawl held", async () => {
+  const { site, home, id, enc, call, server, requested } = await crawlSetup();
+  site.hold("p4");
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false })).status).toBe(202);
+  await requested("p4");
+  await server.stop(true);
+  const fresh = newDocify(home);
+  try {
+    expect(fresh.savedCrawl(id)).toMatchObject({ held: true });
+  } finally {
+    fresh.close();
+  }
+}, 30000);
+
+test("a scheduled refresh skips a held saved crawl and says so in the log", async () => {
+  const { site, d, id, paused } = await crawlSetup();
+  await paused();
+  d.setRefreshCron(id, "* * * * *");
+  const app = createApi({ docify: d, project: tempDir("docify-project-"), sourceRoots: [], guard: () => null, noTimeout: () => {} });
+  cleanup.push(() => app.stopWorkers());
+  const before = site.requests.length;
+  const warned = () => d.logs.read(0, 1000).lines.filter((l) => l.source === id && l.level === "warn" && l.text.startsWith("Scheduled refresh:"));
+  refreshDueSources(d, Math.floor(Date.now() / 60000) * 60000, async (sid) => app.startPrepare(sid));
+  // A launched child would be registered by now; a refused prepare never is.
+  expect((await (await app.request("/api/status")).json()).running).toEqual([]);
+  await until(() => warned().length > 0, "the scheduled refresh warning");
+  expect(warned()[0]!.text).toContain("--resume");
+  expect(site.requests.length).toBe(before);
+  expect(d.savedCrawl(id)).toMatchObject({ held: true });
+}, 30000);
+
+test("pause and cancel with nothing running answer 409 not_running and keep the saved crawl", async () => {
+  const { home, id, enc, call, source, paused } = await crawlSetup();
+  await paused();
+  for (const action of ["pause", "cancel", "pause", "cancel"]) {
+    const r = await call(`/api/sources/${enc}/${action}`, "POST", {});
+    expect([action, r.status, r.data?.code]).toEqual([action, 409, "not_running"]);
+  }
+  expect((await source()).savedCrawl).toMatchObject({ status: "ok", held: true });
+  expect(existsSync(join(home, "crawls", id))).toBe(true);
+  const unknown = await call("/api/sources/missing%401/pause", "POST", {});
+  expect([unknown.status, unknown.data?.code]).toEqual([404, "source_unknown"]);
+}, 30000);
+
+test("pause in the graph phase answers 409 not_pausable", async () => {
+  const { site, d, id, enc, call, requested, idle } = await crawlSetup();
+  const release = site.hold("p4");
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false })).status).toBe(202);
+  await requested("p4");
+  d.db.run("UPDATE generations SET phase = 'graph' WHERE source_id = ? AND status = 'staging'", [id]);
+  const r = await call(`/api/sources/${enc}/pause`, "POST", {});
+  expect([r.status, r.data?.code]).toEqual([409, "not_pausable"]);
+  expect((await call(`/api/sources/${enc}/cancel`, "POST", {})).status).toBe(200);
+  await idle();
+  release();
+}, 30000);
+
+test("pause after cancel answers 409 not_pausable and the cancel still discards", async () => {
+  const { site, d, id, enc, requested } = await crawlSetup();
+  const { post, running } = ownApp(d);
+  const release = site.hold("p4");
+  expect((await post(`/api/sources/${enc}/prepare`, { graph: false })).status).toBe(202);
+  await requested("p4");
+  expect((await post(`/api/sources/${enc}/cancel`)).status).toBe(200);
+  const r = await post(`/api/sources/${enc}/pause`);
+  expect([r.status, r.data?.code]).toEqual([409, "not_pausable"]);
+  expect(r.data.error).toContain("cancel");
+  release();
+  await until(async () => !(await running()).includes(id), `${id} to settle`);
+  expect(d.savedCrawl(id)).toBeNull();
+}, 30000);
+
+test("a cancel followed by stopping the server keeps the saved crawl", async () => {
+  const { site, d, id, enc, requested } = await crawlSetup();
+  const { app, post } = ownApp(d);
+  site.hold("p4");
+  expect((await post(`/api/sources/${enc}/prepare`, { graph: false })).status).toBe(202);
+  await requested("p4");
+  expect((await post(`/api/sources/${enc}/cancel`)).status).toBe(200);
+  // Nothing between the cancel and the stop: the child has not settled, so only stopWorkers keeps the pages.
+  await app.stopWorkers();
+  expect(d.savedCrawl(id)).toMatchObject({ held: true });
+}, 30000);
+
+test("a graph-only retry is never pausable", async () => {
+  const { d, id, enc } = await crawlSetup();
+  const { app, post } = ownApp(d);
+  // Only microtasks pass between the start and the pause; the child cannot have exited yet.
+  const started = app.startPrepare(id, { graphOnly: true });
+  started.catch(() => {});
+  const r = await post(`/api/sources/${enc}/pause`);
+  expect([r.status, r.data?.code]).toEqual([409, "not_pausable"]);
+  expect(r.data.error).toContain("graph");
+  await started.catch(() => {});
+}, 30000);
+
+test("pause for a source that is not a URL answers 409 not_pausable", async () => {
+  const { d } = await crawlSetup();
+  const { app, post } = ownApp(d);
+  const dir = writeDocs(join(tempDir("docify-src-"), "docs"), { "guide.md": "# Guide\n\nInstall with the widget command.\n" });
+  const local = d.addSource({ library: "local", version: "1", kind: "local", locator: dir }).id;
+  // Only microtasks pass between the start and the pause; the child cannot have exited yet.
+  const started = app.startPrepare(local, { graph: false });
+  started.catch(() => {});
+  const r = await post(`/api/sources/${encodeURIComponent(local)}/pause`);
+  expect([r.status, r.data?.code]).toEqual([409, "not_pausable"]);
+  await started.catch(() => {});
+}, 30000);
+
+test("pause while only a summary runs answers 409 not_running", async () => {
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const provider = Bun.serve({ port: 0, async fetch() {
+    entered.resolve();
+    await gate.promise;
+    return Response.json({ choices: [{ message: { content: "A short description." }, finish_reason: "stop" }] });
+  } });
+  process.env.DOCIFY_WEB_SUMMARY_URL = provider.url.origin;
+  process.env.DOCIFY_WEB_SUMMARY_KEY = "test-only-key";
+  const d = newDocify(tempDir(), { graph: { backend: "openai", model: "summary-test", baseUrlEnv: "DOCIFY_WEB_SUMMARY_URL", baseUrlSuffix: "/v1", apiKeyEnv: "DOCIFY_WEB_SUMMARY_KEY" } });
+  const server = await startServer(0, { docify: d, quiet: true, project: tempDir("docify-project-"), token: "a".repeat(32) });
+  cleanup.push(() => {
+    gate.resolve();
+    provider.stop(true);
+    server.stop(true);
+    d.close();
+    delete process.env.DOCIFY_WEB_SUMMARY_URL;
+    delete process.env.DOCIFY_WEB_SUMMARY_KEY;
+  });
+  const id = d.addSource({ id: "reference@1.0.0", library: "reference", version: "1.0.0", kind: "url", locator: "https://example.test/reference" }).id;
+  d.db.run("INSERT INTO generations(id, source_id, status, started_at, schema_version) VALUES (1, ?, 'active', 'now', 1)", [id]);
+  d.db.run("UPDATE sources SET active_generation = 1 WHERE id = ?", [id]);
+  d.db.run("INSERT INTO documents(generation_id,path,title,kind,raw_file,raw_sha256,normalized_file,normalized_sha256,lines_match_raw) VALUES (1, 'guide.md', 'Guide', 'markdown', '', '', '', '', 1)");
+  const post = (path: string) => fetch(new URL(path, server.url), { method: "POST", headers: { "x-docify-token": server.token!, "content-type": "application/json" }, body: "{}" });
+  const summary = post(`/api/sources/${encodeURIComponent(id)}/summary`);
+  await entered.promise;
+  expect((await (await fetch(new URL("/api/status", server.url), { headers: { "x-docify-token": server.token! } })).json()).running).toEqual([id]);
+  const r = await post(`/api/sources/${encodeURIComponent(id)}/pause`);
+  expect([r.status, (await r.json()).code]).toEqual([409, "not_running"]);
+  gate.resolve();
+  expect((await summary).status).toBe(200);
+}, 30000);
+
+test("discard while the source prepares answers 409 busy and keeps the saved crawl", async () => {
+  const { site, home, d, id, enc, call, source, requested, idle } = await crawlSetup();
+  const releaseP4 = site.hold("p4");
+  // Held from the start, so the first run does not save p6 and the continued crawl asks for it.
+  const releaseP6 = site.hold("p6");
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false })).status).toBe(202);
+  await requested("p4");
+  expect((await call(`/api/sources/${enc}/pause`, "POST", {})).status).toBe(200);
+  await idle();
+  releaseP4();
+  const mark = site.requests.length;
+  expect((await call(`/api/sources/${enc}/prepare`, "POST", { graph: false, resume: true })).status).toBe(202);
+  await requested("p6", mark);
+  const r = await call(`/api/sources/${enc}/crawl`, "DELETE", {});
+  expect([r.status, r.data?.code]).toEqual([409, "busy"]);
+  expect(existsSync(join(home, "crawls", id))).toBe(true);
+  expect(d.savedCrawl(id)).not.toBeNull();
+  expect((await call(`/api/sources/${enc}/cancel`, "POST", {})).status).toBe(200);
+  await idle();
+  releaseP6();
+  expect((await source()).savedCrawl).toBeNull();
+}, 30000);
+
+test("discard deletes and is idempotent", async () => {
+  const { home, id, enc, call, source, paused } = await crawlSetup();
+  await paused();
+  expect(await call(`/api/sources/${enc}/crawl`, "DELETE", {})).toEqual({ status: 200, data: { discarded: true } });
+  expect(await call(`/api/sources/${enc}/crawl`, "DELETE", {})).toEqual({ status: 200, data: { discarded: false } });
+  expect((await source()).savedCrawl).toBeNull();
+  expect(existsSync(join(home, "crawls", id))).toBe(false);
+  const unknown = await call("/api/sources/missing%401/crawl", "DELETE", {});
+  expect([unknown.status, unknown.data?.code]).toEqual([404, "source_unknown"]);
+}, 30000);

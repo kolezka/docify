@@ -17,6 +17,8 @@ import { browserlessFetcher } from "./browserless.ts";
 import { groundingTerms, runGraphify, type GraphRunResult } from "./graph.ts";
 import { extractSymbols } from "./symbols.ts";
 import { LogStore } from "./logs.ts";
+import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
+import { recordingFetcher, SavedEntryWriteError } from "./crawl-record.ts";
 
 import { collectRepository, repositoryUrl } from "./repository.ts";
 
@@ -161,6 +163,24 @@ export interface PrepareOptions {
   // Test hook: called at each phase boundary, may throw to simulate failure.
   onPhase?: (phase: string, generationId: number) => void | Promise<void>;
   graphRunner?: typeof runGraphify;
+  // Continue the crawl saved by a paused or failed prepare of a URL source.
+  resume?: boolean;
+  // Delete the saved crawl of a URL source and crawl from the start.
+  restart?: boolean;
+}
+
+export interface SavedCrawlInfo { held: boolean; pages: number; startedAt: string }
+
+// Wraps the fetchers of one crawl so every answer is saved, and remembers the first saving or
+// reading error: crawl() only logs an error of a `.md` probe, and that one must still fail.
+interface CrawlRecorder {
+  wrap(fetcher: Fetcher): Fetcher;
+  accepted(): void;
+  rethrow(): void;
+  // Saves the start page artifacts as the fetcher hands them over.
+  saveArtifact(kind: ArtifactKind, bytes: Uint8Array): void;
+  // The saved artifacts of the kinds asked for. When one is missing the start page is rendered again.
+  restoreArtifacts(kinds: ArtifactKind[], startUrl: string): { kind: ArtifactKind; bytes: Uint8Array }[];
 }
 
 export interface PrepareResult {
@@ -511,6 +531,7 @@ export class Docify {
     })();
     rmSync(join(this.config.home, "snapshots", id), { recursive: true, force: true });
     rmSync(join(this.config.home, "graphify", id), { recursive: true, force: true });
+    removeSavedCrawl(this.config.home, id);
     this.logs.append(id, "Source removed");
   }
 
@@ -624,23 +645,173 @@ export class Docify {
     this.db.run("UPDATE generations SET phase = ?, progress = ? WHERE id = ?", [phase, progress, genId]);
   }
 
+  // ---- saved crawls ---------------------------------------------------------
+
+  // Read only, like every query: no recovery, no lease, no log line.
+  savedCrawl(sourceId: string): SavedCrawlInfo | null {
+    this.requireSource(sourceId);
+    const summary = this.readSavedSummary(sourceId);
+    return summary && { held: summary.held, pages: summary.pages, startedAt: summary.startedAt };
+  }
+
+  // Deletes without reading the summary, so it also clears an unreadable or damaged saved crawl.
+  discardSavedCrawl(sourceId: string): boolean {
+    this.acquireLock(sourceId);
+    try {
+      const existed = existsSync(crawlDir(this.config.home, sourceId));
+      removeSavedCrawl(this.config.home, sourceId);
+      if (existed) this.logs.append(sourceId, "Saved crawl discarded");
+      return existed;
+    } finally {
+      this.releaseLock(sourceId);
+    }
+  }
+
+  // Throws what prepare would refuse with; read only.
+  assertPreparable(sourceId: string, opts: Pick<PrepareOptions, "resume" | "restart" | "graphOnly">): void {
+    this.savedCrawlDecision(this.requireSource(sourceId), opts);
+  }
+
+  // The one decision of assertPreparable and prepare. Returns the saved summary a URL prepare starts from.
+  private savedCrawlDecision(source: SourceRow, opts: Pick<PrepareOptions, "resume" | "restart" | "graphOnly">): SavedCrawlSummary | null {
+    const id = source.id;
+    if (opts.resume && opts.restart) throw new DocifyError("invalid_input", "resume and restart cannot be combined");
+    if (opts.resume && opts.graphOnly) throw new DocifyError("invalid_input", "resume and graph-only cannot be combined");
+    if (opts.restart && opts.graphOnly) throw new DocifyError("invalid_input", "restart and graph-only cannot be combined");
+    if ((opts.resume || opts.restart) && source.kind !== "url") throw new DocifyError("invalid_input", `${id} is not a URL source; only a crawl can be continued or started over`);
+    if (opts.graphOnly || opts.restart || source.kind !== "url") return null;
+    const summary = this.readSavedSummary(id);
+    if (opts.resume) {
+      if (!summary) throw new DocifyError("not_resumable", `${id} has no saved crawl; run a full prepare`);
+      const now = this.savedCrawlIdentity(source);
+      const changed = (["startUrl", "provider", "render"] as const).filter((key) => summary[key] !== now[key]).map((key) => `${key} was ${summary[key]}, now ${now[key]}`);
+      if (changed.length) throw new DocifyError("not_resumable", `the saved crawl of ${id} cannot be continued: ${changed.join("; ")}; start over`);
+    } else if (summary?.held) {
+      throw new DocifyError("crawl_saved", `${id} has ${summary.pages} saved pages from a crawl started ${summary.startedAt}; continue it (prepare --resume) or start over (prepare --restart)`);
+    }
+    return summary;
+  }
+
+  private readSavedSummary(sourceId: string): SavedCrawlSummary | null {
+    try {
+      return readSummary(this.config.home, sourceId);
+    } catch (err) {
+      if (err instanceof SavedCrawlReadError) throw new DocifyError(err.code, err.message);
+      throw err;
+    }
+  }
+
+  private savedCrawlIdentity(source: SourceRow): SavedCrawlIdentity {
+    const options = JSON.parse(source.options) as { crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions };
+    const provider = options.crawlProvider ?? this.config.crawlProvider;
+    // What changes the rendered HTML; stream and capture settings do not. JSON.stringify leaves undefined keys out.
+    const { waitUntil, waitFor, delayBeforeReturnHtml, scanFullPage } = options.crawl4ai ?? {};
+    const render = provider === "crawl4ai" ? JSON.stringify({ waitUntil, waitFor, delayBeforeReturnHtml, scanFullPage }) : "{}";
+    return { startUrl: source.locator, provider, render };
+  }
+
+  // Before collecting: start over, or take back the crawl to continue. Returns the summary continued from.
+  private openSavedCrawl(source: SourceRow, opts: PrepareOptions, saved: SavedCrawlSummary | null): SavedCrawlSummary | null {
+    if (opts.resume && saved) {
+      const held = { ...saved, held: true };
+      writeSummary(this.config.home, source.id, held);
+      this.logs.append(source.id, `Continuing the crawl started ${saved.startedAt} (${saved.pages} saved pages)`);
+      return held;
+    }
+    // Restart, nothing held, or stray entries without a summary: crawl from the start.
+    removeSavedCrawl(this.config.home, source.id);
+    return null;
+  }
+
+  // A failed full prepare of a URL source: a pause keeps the crawl held, another failure lets it go.
+  private settleSavedCrawl(sourceId: string, err: unknown, opts: PrepareOptions, keptIndex: boolean) {
+    const cancelled = opts.signal?.aborted || (err instanceof DocifyError && err.code === "cancelled");
+    try {
+      const summary = keptIndex ? null : readSummary(this.config.home, sourceId);
+      if (!summary) removeSavedCrawl(this.config.home, sourceId);
+      else if (cancelled) this.logs.append(sourceId, `Saved ${summary.pages} pages; run prepare --resume to continue`);
+      else writeSummary(this.config.home, sourceId, { ...summary, held: false });
+    } catch (saveErr) {
+      this.logs.append(sourceId, `could not update the saved crawl: ${saveErr instanceof Error ? saveErr.message : saveErr}`, "system", "warn");
+    }
+  }
+
+  // Never throws: it runs after a committed activation, which it must not undo.
+  private dropSavedCrawl(sourceId: string) {
+    try {
+      removeSavedCrawl(this.config.home, sourceId);
+    } catch (err) {
+      this.logs.append(sourceId, `could not delete the saved crawl: ${err instanceof Error ? err.message : err}`, "system", "warn");
+    }
+  }
+
+  private crawlRecorder(sourceId: string, identity: SavedCrawlIdentity, startedAt: string, previousPages: number, maxBytesPerPage: number): CrawlRecorder {
+    const home = this.config.home;
+    let failure: unknown = null;
+    let accepted = 0;
+    return {
+      wrap: (fetcher) => {
+        const recording = recordingFetcher(home, sourceId, fetcher, maxBytesPerPage);
+        return async (...args) => {
+          try {
+            return await recording(...args);
+          } catch (err) {
+            if (err instanceof SavedCrawlReadError || err instanceof SavedEntryWriteError) failure ??= err;
+            throw err;
+          }
+        };
+      },
+      accepted: () => {
+        accepted++;
+        writeSummary(home, sourceId, { version: 1, ...identity, startedAt, held: true, pages: Math.max(previousPages, accepted) });
+      },
+      rethrow: () => {
+        if (failure instanceof SavedCrawlReadError) throw new DocifyError(failure.code, failure.message);
+        if (failure) throw failure;
+      },
+      saveArtifact: (kind, bytes) => writeArtifact(home, sourceId, kind, bytes),
+      restoreArtifacts: (kinds, startUrl) => {
+        const found: { kind: ArtifactKind; bytes: Uint8Array }[] = [];
+        try {
+          for (const kind of kinds) {
+            const bytes = readArtifact(home, sourceId, kind);
+            if (bytes) found.push({ kind, bytes });
+          }
+        } catch (err) {
+          if (err instanceof SavedCrawlReadError) throw new DocifyError(err.code, err.message);
+          throw err;
+        }
+        if (found.length < kinds.length) dropEntry(home, sourceId, startUrl);
+        return found;
+      },
+    };
+  }
+
   async prepare(sourceId: string, opts: PrepareOptions = {}): Promise<PrepareResult> {
     this.recoverInterrupted();
     this.acquireLock(sourceId);
     const source = this.requireSource(sourceId);
+    let saved: SavedCrawlSummary | null;
+    try {
+      saved = this.savedCrawlDecision(source, opts);
+    } catch (err) {
+      this.releaseLock(sourceId);
+      throw err;
+    }
     this.logs.append(sourceId, "Preparation started");
     const heartbeat = setInterval(() => {
       this.db.run("UPDATE sources SET lock_at = ? WHERE id = ? AND lock_pid = ?", [nowIso(), sourceId, process.pid]);
     }, HEARTBEAT_MS);
     try {
-      return await (opts.graphOnly ? this.retryGraph(source, opts) : this.prepareLocked(source, opts));
+      return await (opts.graphOnly ? this.retryGraph(source, opts) : this.prepareLocked(source, opts, saved));
     } finally {
       clearInterval(heartbeat);
     }
   }
 
-  private async prepareLocked(source: SourceRow, opts: PrepareOptions): Promise<PrepareResult> {
+  private async prepareLocked(source: SourceRow, opts: PrepareOptions, saved: SavedCrawlSummary | null): Promise<PrepareResult> {
     const sourceId = source.id;
+    const crawling = source.kind === "url";
     // Generations already in flight in another Docify instance of this process are covered by the lock.
     // AUTOINCREMENT keeps ids increasing even after rows are deleted, so ids never repeat.
     const genId = Number(
@@ -659,6 +830,7 @@ export class Docify {
       await opts.onPhase?.(phase, genId);
     };
     try {
+      const continued = crawling ? this.openSavedCrawl(source, opts, saved) : null;
       await checkpoint("collect");
       const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[] };
       const ignore = compileIgnore(sourceOpts.ignore, "ignore");
@@ -667,11 +839,12 @@ export class Docify {
       const provider = source.kind !== "url" ? source.kind : (sourceOpts.crawlProvider ?? this.config.crawlProvider);
       if (provider !== "local" && provider !== "git") validateCrawlProvider(provider);
       const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: this.config.maxTotalMb * BYTES_PER_MB } : {}), ...sourceOpts.crawl };
-      const downloadedAt = nowIso();
+      // A continued crawl keeps the time it first downloaded, since most of its pages are from then.
+      const downloadedAt = continued?.startedAt ?? nowIso();
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];
       const collectLog: CollectLog = (level, text) => this.logs.append(sourceId, text, "system", level);
       if (provider !== "local" && provider !== "git") this.logs.append(sourceId, `Collecting with ${this.describeProvider(provider as CrawlProvider)}`);
-      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await collectRepository(source.locator, limits, ignore, opts.signal, join(this.config.home, "repositories", sha256(`${sourceId}\0${source.locator}`)), collectLog) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore);
+      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await collectRepository(source.locator, limits, ignore, opts.signal, join(this.config.home, "repositories", sha256(`${sourceId}\0${source.locator}`)), collectLog) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
       raw.sort((a, b) => a.path.localeCompare(b.path));
       const docHashes = raw.map((d) => ({ d, rawSha: sha256(d.bytes) }));
       const snapshotHash = sha256([...docHashes.map((x) => `${x.d.path}\0${x.rawSha}`), ...artifacts.map((a) => `artifact:${a.kind}\0${sha256(a.bytes)}`)].join("\n"));
@@ -694,6 +867,7 @@ export class Docify {
         this.db.transaction(() => {
           this.db.run("DELETE FROM generations WHERE id = ?", [genId]);
         })();
+        if (crawling) this.dropSavedCrawl(sourceId);
         this.releaseLock(sourceId);
         this.logs.append(sourceId, `Unchanged: serving generation ${active.id}`);
         return { sourceId, generationId: active.id, status: "unchanged", stats: JSON.parse(active.stats) };
@@ -782,9 +956,9 @@ export class Docify {
       const base = { pipeline: PIPELINE_VERSION, collector: provider, documents: raw.length, passages: passageCount, embedMs, embedReused, artifacts: artifacts.map((a) => a.kind) };
       // From here on only the graph can fail, so a failure keeps the indexed snapshot for a graph-only retry.
       if (graphWanted) resume = { downloadedAt, snapshotHash, embedding: embeddingIdentity(this.config), dims: this.config.embeddingDims, base };
-      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled });
+      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled, savedCrawl: crawling });
     } catch (err) {
-      this.failGeneration(sourceId, genId, snapshotDir, err, opts, resume);
+      this.failGeneration(sourceId, genId, snapshotDir, err, opts, resume, crawling);
       throw err;
     }
     this.afterActivation(sourceId, genId);
@@ -803,6 +977,8 @@ export class Docify {
     downloadedAt: string;
     snapshotHash: string;
     graphEnabled: boolean;
+    // Only a full prepare of a URL source owns a saved crawl; a graph-only retry leaves it alone.
+    savedCrawl: boolean;
   }): Promise<PrepareResult> {
     const { sourceId, genId, snapshotDir, opts } = c;
     const sourceOpts = JSON.parse(this.requireSource(sourceId).options) as { graphIgnore?: string[] };
@@ -851,6 +1027,7 @@ export class Docify {
         this.db.run("UPDATE sources SET active_generation = ? WHERE id = ?", [genId, sourceId]);
       })
       .immediate();
+    if (c.savedCrawl) this.dropSavedCrawl(sourceId);
     this.releaseLock(sourceId);
     this.logs.append(sourceId, `Generation ${genId} activated: ${c.base.documents} documents, ${c.base.passages} passages`);
     return { sourceId, generationId: genId, status: "activated", stats };
@@ -869,7 +1046,7 @@ export class Docify {
 
   // With resume, the generation keeps its documents, passages, vectors and snapshot (not its graph),
   // so `prepare --graph-only` can retry the graph. Without it everything goes, as before.
-  private failGeneration(sourceId: string, genId: number, snapshotDir: string, err: unknown, opts: PrepareOptions, resume: GraphResume | null) {
+  private failGeneration(sourceId: string, genId: number, snapshotDir: string, err: unknown, opts: PrepareOptions, resume: GraphResume | null, savedCrawl = false) {
     const message = err instanceof Error ? err.message : String(err);
     const cancelled = opts.signal?.aborted || (err instanceof DocifyError && err.code === "cancelled");
     this.logs.append(sourceId, `${cancelled ? "Preparation cancelled" : "Preparation failed"}: ${message}`, "system", cancelled ? "warn" : "error");
@@ -890,6 +1067,7 @@ export class Docify {
     } else {
       rmSync(snapshotDir, { recursive: true, force: true });
     }
+    if (savedCrawl) this.settleSavedCrawl(sourceId, err, opts, resume !== null);
     this.releaseLock(sourceId);
     try {
       this.pruneResumable(sourceId);
@@ -952,7 +1130,7 @@ export class Docify {
       await checkpoint("load");
       const docs = this.loadGraphDocs(genId, snapshotDir);
       this.checkCounts(genId, resume.base.passages);
-      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs, opts, checkpoint, base: resume.base, downloadedAt: resume.downloadedAt, snapshotHash: resume.snapshotHash, graphEnabled: true });
+      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs, opts, checkpoint, base: resume.base, downloadedAt: resume.downloadedAt, snapshotHash: resume.snapshotHash, graphEnabled: true, savedCrawl: false });
     } catch (err) {
       // A snapshot that can no longer be read is not worth keeping for another retry.
       const keep = !(err instanceof DocifyError && (err.code === "invalid_generation" || err.code === "snapshot_missing")) || /grounded/.test(err.message);
@@ -1013,46 +1191,68 @@ export class Docify {
   }
 
   // Remote providers never fall back to the built-in crawler.
-  private async collectUrl(locator: string, limits: CrawlLimits, opts: PrepareOptions, provider: CrawlProvider, runOptions: Crawl4aiSourceOptions | undefined, artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[], log: CollectLog, ignore: RegExp[]): Promise<RawDoc[]> {
+  private async collectUrl(locator: string, limits: CrawlLimits, opts: PrepareOptions, provider: CrawlProvider, runOptions: Crawl4aiSourceOptions | undefined, artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[], log: CollectLog, ignore: RegExp[], recorder: CrawlRecorder): Promise<RawDoc[]> {
     try {
-      if (provider === "browserless") {
-        const fetcher = browserlessFetcher({
-          url: this.config.browserlessUrl,
-          apiKey: process.env[this.config.browserlessApiKeyEnv] || undefined,
-          timeoutMs: this.config.browserlessTimeoutSeconds * 1000,
-          maxBytesPerPage: limits.maxBytesPerPage,
-          signal: opts.signal,
-        });
-        return await crawl(locator, { ...limits, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, fetcher, { pool: this.crawlPool, renderer: { hostname: new URL(this.config.browserlessUrl).hostname, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, log, ignore });
-      }
-      if (provider === "crawl4ai") {
-        const fetcher = crawl4aiFetcher({
-          url: this.config.crawl4aiUrl,
-          apiKey: process.env[this.config.crawl4aiApiKeyEnv] || undefined,
-          apiKeyEnv: this.config.crawl4aiApiKeyEnv,
-          timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000,
-          maxBytesPerPage: limits.maxBytesPerPage,
-          signal: opts.signal,
-          capture: (runOptions?.captureScreenshot || runOptions?.capturePdf) ? {
-            startUrl: locator, screenshot: !!runOptions.captureScreenshot, pdf: !!runOptions.capturePdf, maxBytes: limits.maxBytesPerPage,
-            onArtifacts: (result) => {
-              if (result.screenshot) artifacts.push({ kind: "screenshot", bytes: result.screenshot });
-              if (result.pdf) artifacts.push({ kind: "pdf", bytes: result.pdf });
-            },
-          } : undefined,
-        }, runOptions);
-        const docs = await crawl(locator, limits, fetcher, { pool: this.crawlPool, renderer: { hostname: new URL(this.config.crawl4aiUrl).hostname, timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, pdfFetcher: opts.fetcher ?? fetch, onAcceptedPage: (url) => fetcher.acceptPage(url), log, ignore });
-        if ((runOptions?.captureScreenshot && !artifacts.some(a => a.kind === "screenshot")) || (runOptions?.capturePdf && !artifacts.some(a => a.kind === "pdf"))) {
-          throw new Error("Crawl4AI did not capture the start page");
-        }
-        return docs;
-      }
-      if (provider !== "builtin") throw new DocifyError("invalid_config", `unknown crawlProvider: ${String(provider)}`);
-      return await crawl(locator, limits, opts.fetcher, { pool: this.crawlPool, signal: opts.signal, log, ignore });
+      const docs = await this.crawlWith(locator, limits, opts, provider, runOptions, artifacts, log, ignore, recorder);
+      recorder.rethrow();
+      return docs;
     } catch (err) {
       if (opts.signal?.aborted) throw new DocifyError("cancelled", "preparation cancelled");
+      recorder.rethrow();
       throw err;
     }
+  }
+
+  private async crawlWith(locator: string, limits: CrawlLimits, opts: PrepareOptions, provider: CrawlProvider, runOptions: Crawl4aiSourceOptions | undefined, artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[], log: CollectLog, ignore: RegExp[], recorder: CrawlRecorder): Promise<RawDoc[]> {
+    if (provider === "browserless") {
+      const fetcher = browserlessFetcher({
+        url: this.config.browserlessUrl,
+        apiKey: process.env[this.config.browserlessApiKeyEnv] || undefined,
+        timeoutMs: this.config.browserlessTimeoutSeconds * 1000,
+        maxBytesPerPage: limits.maxBytesPerPage,
+        signal: opts.signal,
+      });
+      return await crawl(locator, { ...limits, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, recorder.wrap(fetcher), { pool: this.crawlPool, renderer: { hostname: new URL(this.config.browserlessUrl).hostname, timeoutMs: this.config.browserlessTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, onAcceptedPage: () => recorder.accepted(), log, ignore });
+    }
+    if (provider === "crawl4ai") {
+      // A continued crawl answers the start page from disk, so its artifacts come from disk too.
+      const wanted: ArtifactKind[] = [...(runOptions?.captureScreenshot ? ["screenshot" as const] : []), ...(runOptions?.capturePdf ? ["pdf" as const] : [])];
+      // One item per kind, always screenshot before pdf: the order feeds the snapshot hash, so it must not depend on what arrived first.
+      const kindOrder: ArtifactKind[] = ["screenshot", "pdf"];
+      const keep = (kind: ArtifactKind, bytes: Uint8Array) => {
+        const at = artifacts.findIndex((a) => a.kind === kind);
+        if (at < 0) artifacts.push({ kind, bytes });
+        else artifacts[at] = { kind, bytes };
+        artifacts.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind));
+      };
+      for (const restored of recorder.restoreArtifacts(wanted, locator)) keep(restored.kind, restored.bytes);
+      const fetcher = crawl4aiFetcher({
+        url: this.config.crawl4aiUrl,
+        apiKey: process.env[this.config.crawl4aiApiKeyEnv] || undefined,
+        apiKeyEnv: this.config.crawl4aiApiKeyEnv,
+        timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000,
+        maxBytesPerPage: limits.maxBytesPerPage,
+        signal: opts.signal,
+        capture: (runOptions?.captureScreenshot || runOptions?.capturePdf) ? {
+          startUrl: locator, screenshot: !!runOptions.captureScreenshot, pdf: !!runOptions.capturePdf, maxBytes: limits.maxBytesPerPage,
+          onArtifacts: (result) => {
+            for (const kind of ["screenshot", "pdf"] as const) {
+              const bytes = result[kind];
+              if (!bytes) continue;
+              recorder.saveArtifact(kind, bytes);
+              keep(kind, bytes);
+            }
+          },
+        } : undefined,
+      }, runOptions);
+      const docs = await crawl(locator, limits, recorder.wrap(fetcher), { pool: this.crawlPool, renderer: { hostname: new URL(this.config.crawl4aiUrl).hostname, timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, pdfFetcher: recorder.wrap(opts.fetcher ?? fetch), onAcceptedPage: (url) => { fetcher.acceptPage(url); recorder.accepted(); }, log, ignore });
+      if ((runOptions?.captureScreenshot && !artifacts.some(a => a.kind === "screenshot")) || (runOptions?.capturePdf && !artifacts.some(a => a.kind === "pdf"))) {
+        throw new Error("Crawl4AI did not capture the start page");
+      }
+      return docs;
+    }
+    if (provider !== "builtin") throw new DocifyError("invalid_config", `unknown crawlProvider: ${String(provider)}`);
+    return await crawl(locator, limits, recorder.wrap(opts.fetcher ?? fetch), { pool: this.crawlPool, signal: opts.signal, onAcceptedPage: () => recorder.accepted(), log, ignore });
   }
 
   private importGraph(genId: number, result: GraphRunResult, docs: { path: string; docId: number; passages: { rowid: number; text: string; headingPath: string[] }[] }[]) {

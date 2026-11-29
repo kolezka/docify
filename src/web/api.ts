@@ -21,7 +21,7 @@ import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
 import { launchPrepare } from "./prepare-worker.ts";
 
-const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403 };
+const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500 };
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
 
@@ -98,12 +98,30 @@ export function createApi(deps: ApiDeps) {
   const { docify, project, sourceRoots } = deps;
   const running = new Map<string, AbortController>();
   const workers = new Map<string, Promise<void>>();
-  function startPrepare(id: string, options: { graph?: boolean; graphOnly?: boolean; force?: boolean } = {}) {
+  // Cancelled prepares whose saved crawl goes once the child has settled and released the lease.
+  const discardAfter = new Set<string>();
+  // The options each running prepare was started with; a graph-only retry is never pausable.
+  const started = new Map<string, { graphOnly?: boolean }>();
+  function startPrepare(id: string, options: { graph?: boolean; graphOnly?: boolean; force?: boolean; resume?: boolean; restart?: boolean } = {}) {
     if (running.has(id)) throw new DocifyError("busy", `${id} already has a running operation`);
+    // In the parent: an error from the child arrives without its code.
+    docify.assertPreparable(id, options);
     const controller = new AbortController();
     const job = launchPrepare({ id, config: docify.config, options }, controller.signal);
     running.set(id, controller);
-    const done = job.done.finally(() => { running.delete(id); workers.delete(id); });
+    started.set(id, { graphOnly: options.graphOnly });
+    const done = job.done.finally(() => {
+      try {
+        if (discardAfter.has(id)) docify.discardSavedCrawl(id);
+      } catch (err) {
+        docify.logs.append(id, `could not discard the saved crawl after cancel: ${err instanceof Error ? err.message : err}`, "system", "warn");
+      } finally {
+        discardAfter.delete(id);
+        started.delete(id);
+        running.delete(id);
+        workers.delete(id);
+      }
+    });
     workers.set(id, done);
     void done.catch(err => console.error(`prepare ${id} failed: ${err.message}`));
     return job.started;
@@ -594,17 +612,63 @@ export function createApi(deps: ApiDeps) {
       const id = sourceId(c);
       const b = valid(c, "json", s.PrepareBody);
       docify.requireSource(id);
-      await startPrepare(id, { graph: b.graph, graphOnly: b.graphOnly, force: b.force });
+      await startPrepare(id, { graph: b.graph, graphOnly: b.graphOnly, force: b.force, resume: b.resume, restart: b.restart });
       return json({ started: id }, 202);
     },
   );
   add(
-    { method: "post", path: "/api/sources/{id}/cancel", tags: ["Operations"], summary: "Cancel a running prepare or summary", description: "The previous generation keeps serving.", request: { params: s.SourceIdParam }, responses: { 200: s.json(z.object({ cancelled: z.literal(true) }), "Cancel requested"), ...s.errors(409, 415) } },
+    {
+      method: "post",
+      path: "/api/sources/{id}/pause",
+      tags: ["Operations"],
+      summary: "Pause a running crawl",
+      description: "Stops a prepare of a URL source in the collect, normalize or embed phase and keeps the pages it saved, so prepare with `resume` continues it. The previous generation keeps serving.",
+      request: { params: s.SourceIdParam },
+      responses: { 200: s.json(z.object({ paused: z.literal(true) }), "Pause requested"), ...s.errors(404, 409, 415) },
+    },
     (c) => {
-      const controller = running.get(sourceId(c));
+      const id = sourceId(c);
+      const source = docify.requireSource(id);
+      // As cancel answers it; not_running is not in STATUS_BY_CODE, which would make it a 400.
+      if (!workers.has(id)) return json({ error: "no prepare running", code: "not_running" }, 409);
+      if (discardAfter.has(id)) throw new DocifyError("not_pausable", `${id} is being cancelled; a cancel already in progress discards the saved pages`);
+      if (started.get(id)?.graphOnly) throw new DocifyError("not_pausable", `${id} is retrying its graph; a graph-only retry cannot be paused`);
+      const latest = docify.generations(id)[0];
+      // Before the child inserts its staging row it is still collecting.
+      const phase = latest?.status === "staging" ? latest.phase : "collect";
+      if (source.kind !== "url" || !["collect", "normalize", "embed"].includes(phase ?? "")) {
+        throw new DocifyError("not_pausable", source.kind !== "url" ? `${id} is not a URL source; only a crawl can be paused` : `${id} is in the ${phase} phase; only collect, normalize and embed can be paused`);
+      }
+      running.get(id)?.abort();
+      return json({ paused: true });
+    },
+  );
+  add(
+    { method: "post", path: "/api/sources/{id}/cancel", tags: ["Operations"], summary: "Cancel a running prepare or summary", description: "The previous generation keeps serving. A cancelled prepare also discards the pages its crawl saved, once it has stopped.", request: { params: s.SourceIdParam }, responses: { 200: s.json(z.object({ cancelled: z.literal(true) }), "Cancel requested"), ...s.errors(409, 415) } },
+    (c) => {
+      const id = sourceId(c);
+      const controller = running.get(id);
       if (!controller) return json({ error: "nothing running", code: "not_running" }, 409);
+      if (workers.has(id)) discardAfter.add(id);
       controller.abort();
       return json({ cancelled: true });
+    },
+  );
+  add(
+    {
+      method: "delete",
+      path: "/api/sources/{id}/crawl",
+      tags: ["Operations"],
+      summary: "Discard the saved pages of a crawl",
+      description: "Deletes what a paused or interrupted crawl saved, readable or not. `discarded` is false when nothing was saved. Refused while the source prepares.",
+      request: { params: s.SourceIdParam },
+      responses: { 200: s.json(z.object({ discarded: z.boolean() }), "Whether saved pages were deleted"), ...s.errors(404, 409, 415) },
+    },
+    (c) => {
+      const id = sourceId(c);
+      docify.requireSource(id);
+      busyGuard(id);
+      return json({ discarded: docify.discardSavedCrawl(id) });
     },
   );
   add(
@@ -819,7 +883,11 @@ export function createApi(deps: ApiDeps) {
   );
 
   return Object.assign(app, { startPrepare, stopWorkers() {
-    for (const id of workers.keys()) running.get(id)?.abort();
+    // Stopping the server is a pause: nothing is discarded, also after an earlier cancel.
+    for (const id of workers.keys()) {
+      discardAfter.delete(id);
+      running.get(id)?.abort();
+    }
     return Promise.allSettled(workers.values());
   } });
 }

@@ -1351,6 +1351,8 @@ export interface SourceInfo {
   state: "ready" | "stale" | "preparing" | "failed" | "not_indexed";
   // A failed attempt whose index was kept, so prepare with graphOnly can retry just its graph.
   graphRetry: null | { generation: number; documents: number; passages: number; downloadedAt: string };
+  // Pages a paused, dead or failed crawl left on disk (`held` tells which); "unreadable" when its summary cannot be read, never null then.
+  savedCrawl: null | { status: "ok"; held: boolean; pages: number; startedAt: string } | { status: "unreadable" };
   activeGeneration: null | {
     id: number;
     activatedAt: string | null;
@@ -1367,6 +1369,16 @@ function graphRetryOf(docify: Docify, sourceId: string): SourceInfo["graphRetry"
   const gen = docify.resumableGeneration(sourceId);
   const resume = gen && graphResumeOf(gen);
   return gen && resume ? { generation: gen.id, documents: resume.base.documents, passages: resume.base.passages, downloadedAt: resume.downloadedAt } : null;
+}
+
+function savedCrawlOf(docify: Docify, sourceId: string): SourceInfo["savedCrawl"] {
+  try {
+    const saved = docify.savedCrawl(sourceId);
+    return saved && { status: "ok", ...saved };
+  } catch (err) {
+    if (err instanceof DocifyError && err.code === "crawl_unreadable") return { status: "unreadable" };
+    throw err;
+  }
 }
 
 export function sources(docify: Docify): SourceInfo[] {
@@ -1395,6 +1407,7 @@ export function sources(docify: Docify): SourceInfo[] {
       refreshCron: JSON.parse(s.options).refreshCron ?? null,
       state,
       graphRetry: graphRetryOf(docify, s.id),
+      savedCrawl: s.kind === "url" ? savedCrawlOf(docify, s.id) : null,
       activeGeneration: active
         ? {
             id: active.id,
@@ -1465,6 +1478,26 @@ export function renderSources(list: SourceInfo[]): string {
     })
     .join("\n");
   return groups.length ? `${groups.join("\n")}\n\n${body}` : body;
+}
+
+// Kept apart from renderSources: the MCP tool docs_sources prints that text and it must not change.
+export function renderSavedCrawls(list: SourceInfo[]): string {
+  const lines: string[] = [];
+  for (const s of list) {
+    const saved = s.savedCrawl;
+    if (!saved) continue;
+    if (saved.status === "unreadable") {
+      lines.push(`  ${s.id}: saved pages cannot be read; start over: docify prepare ${s.id} --restart; discard: docify discard ${s.id}`);
+      continue;
+    }
+    const pages = `${saved.pages} ${saved.pages === 1 ? "page" : "pages"}`;
+    lines.push(
+      saved.held
+        ? `  ${s.id}: paused, ${pages} saved from a crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; start over: docify prepare ${s.id} --restart; discard: docify discard ${s.id}`
+        : `  ${s.id}: ${pages} saved from a failed crawl started ${saved.startedAt}; continue: docify prepare ${s.id} --resume; a plain prepare starts over and deletes ${saved.pages === 1 ? "it" : "them"}`,
+    );
+  }
+  return lines.length ? `Saved crawls:\n${lines.join("\n")}` : "";
 }
 
 export interface ScopeResult {
