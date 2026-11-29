@@ -38,8 +38,9 @@ Preparation (may use the network or the configured graph provider):
                                 retry only the graph after a prepare failed in the graph phase,
                                 from that attempt's saved snapshot, passages and vectors (no collecting)
   prepare <source-id> --resume | --restart
-                                a crawl stopped with Ctrl+C is saved: --resume continues it, --restart
-                                crawls again from the start; a plain prepare refuses while one is saved
+                                the pages of an interrupted or failed crawl are kept: --resume continues
+                                with them, --restart crawls again from the start; after Ctrl+C a plain
+                                prepare refuses until you choose one
   discard <source-id>           delete the saved crawl of a source
   remove <source-id>
 
@@ -229,7 +230,7 @@ async function main(argv: string[]) {
           try {
             r = await docify.prepare(id, { graph: !values["no-graph"], graphOnly: values["graph-only"], force: values.force, resume: values.resume, restart: values.restart, signal: controller.signal });
           } catch (err) {
-            if (controller.signal.aborted) tellPaused(docify, id);
+            if (controller.signal.aborted && !values["graph-only"]) tellPaused(docify, id);
             throw err;
           }
           console.log(`${r.status} ${r.sourceId} generation ${r.generationId}: ${JSON.stringify(r.stats)}`);

@@ -90,17 +90,25 @@ test("Ctrl+C during a crawl prints how to continue and still fails", async () =>
   const site = liveSite(chain(8));
   const home = tempDir();
   homes.push(home);
+  let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
     writeFileSync(join(home, "config.json"), JSON.stringify({ embeddingProvider: "ollama", embeddingUrl: site.url, embeddingModel: "test", embeddingDims: 4, embeddingQueryPrefix: "" }));
     expect(run(home, "add", "site", `${site.url}/docs/`, "--version", "1", "--crawler", "builtin").code).toBe(0);
     site.hold("p4");
-    const child = Bun.spawn(["bun", cli, "prepare", "site@1", "--no-graph"], { stdout: "pipe", stderr: "pipe", env: { ...process.env, DOCIFY_HOME: home } });
-    const stderr = new Response(child.stderr).text();
+    const spawned = Bun.spawn(["bun", cli, "prepare", "site@1", "--no-graph"], { stdout: "pipe", stderr: "pipe", env: { ...process.env, DOCIFY_HOME: home } });
+    child = spawned;
+    const stderr = new Response(spawned.stderr).text();
     const end = Date.now() + 20_000;
     while (!site.requests.some((u) => u.endsWith("/docs/p4")) && Date.now() < end) await Bun.sleep(20);
     expect(site.requests.some((u) => u.endsWith("/docs/p4"))).toBe(true);
-    child.kill("SIGINT");
-    const code = await child.exited;
+    spawned.kill("SIGINT");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const code = await Promise.race([
+      spawned.exited,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("prepare did not exit within 10 s after SIGINT")), 10_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
     const err = await stderr;
     expect(code).toBe(1);
     expect(err).toContain("error (cancelled)");
@@ -108,6 +116,7 @@ test("Ctrl+C during a crawl prints how to continue and still fails", async () =>
     expect(err).toContain("continue:   docify prepare site@1 --resume");
     expect(err).toContain("start over: docify prepare site@1 --restart");
   } finally {
+    if (child && child.exitCode === null) child.kill("SIGKILL");
     site.stop();
   }
-});
+}, 30_000);
