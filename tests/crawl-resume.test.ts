@@ -3,6 +3,7 @@ import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } 
 import { join } from "node:path";
 import type { AddSourceInput, Docify, PrepareOptions } from "../src/core/docify.ts";
 import { stagedName, type GraphRunResult } from "../src/core/graph.ts";
+import { sources } from "../src/core/search.ts";
 import { chain, embedServer, fakeSite, SITE, type Page } from "./helpers/crawl-site.ts";
 import { newDocify, tempDir, writeDocs } from "./helpers.ts";
 
@@ -32,12 +33,14 @@ const saved = (home: string, id: string) => join(home, "crawls", id);
 const hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
 // The page SITE + path is asked for and never answered: the prepare is paused there.
-async function pausedAt(path: string, pages: Record<string, Page>, add: Partial<AddSourceInput> = {}) {
+async function pausedAt(path: string, pages: Record<string, Page>, add: Partial<AddSourceInput> = {}, beforePause: (site: ReturnType<typeof fakeSite>) => Promise<void> = async () => {}) {
   const s = store(add);
   const first = fakeSite(pages);
   const controller = new AbortController();
-  first.before((url) => {
-    if (url === SITE + path) controller.abort();
+  first.before(async (url) => {
+    if (url !== SITE + path) return;
+    await beforePause(first);
+    controller.abort();
   });
   await expect(s.d.prepare(s.id, { graph: false, signal: controller.signal, fetcher: first.fetcher })).rejects.toMatchObject({ code: "cancelled" });
   return { ...s, first };
@@ -102,7 +105,12 @@ test("a pause during embed keeps the saved crawl and continue asks the site noth
 });
 
 test("a 500 page is asked again and lands in the result", async () => {
-  const { d, id, first } = await pausedAt("p4", { ...chain(4), p2: { status: 500 } });
+  const { d, id, first } = await pausedAt("p4", { ...chain(4), p2: { status: 500 } }, {}, async (site) => {
+    // Requests overlap: p4 is held back until p2 got its 500, so the pause happens after it.
+    const end = Date.now() + 5000;
+    while (!site.answered.includes(SITE + "p2") && Date.now() < end) await Bun.sleep(5);
+  });
+  expect(first.answered).toContain(SITE + "p2");
   const second = fakeSite(chain(4));
   const r = await resume(d, id, second.fetcher);
   expect(r.status).toBe("activated");
@@ -325,4 +333,27 @@ test("a graph-only retry neither reads nor touches a paused crawl on top of a ke
   expect(r).toMatchObject({ status: "activated", generationId: kept.id });
   expect(s.d.savedCrawl(s.id)).toEqual(before);
   expect(existsSync(saved(s.home, s.id))).toBe(true);
+});
+
+test("the source list tells missing, saved and unreadable apart", async () => {
+  const s = store();
+  expect(sources(s.d).find((x) => x.id === s.id)!.savedCrawl).toBeNull();
+
+  const p = await pausedAt("p4", chain(8));
+  p.d.addSource({ library: "other", version: "1", kind: "url", locator: "http://other.test/docs/" });
+  const info = sources(p.d).find((x) => x.id === p.id)!.savedCrawl;
+  expect(info).toEqual({ status: "ok", held: true, pages: p.d.savedCrawl(p.id)!.pages, startedAt: p.d.savedCrawl(p.id)!.startedAt });
+  expect(sources(p.d).find((x) => x.id === "other@1")!.savedCrawl).toBeNull();
+
+  writeFileSync(join(p.home, "crawls", p.id, "crawl.json"), "{");
+  const list = sources(p.d);
+  expect(list.map((x) => x.id).sort()).toEqual(["other@1", p.id]);
+  expect(list.find((x) => x.id === p.id)!.savedCrawl).toEqual({ status: "unreadable" });
+});
+
+test("the source list reports no saved crawl for a local source", () => {
+  const s = store();
+  const dir = writeDocs(join(freshHome(), "lib"), { "a.md": "# A\n\nSome text.\n" });
+  const local = s.d.addSource({ library: "local", version: "1", kind: "local", locator: dir }).id;
+  expect(sources(s.d).find((x) => x.id === local)!.savedCrawl).toBeNull();
 });

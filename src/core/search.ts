@@ -1351,6 +1351,8 @@ export interface SourceInfo {
   state: "ready" | "stale" | "preparing" | "failed" | "not_indexed";
   // A failed attempt whose index was kept, so prepare with graphOnly can retry just its graph.
   graphRetry: null | { generation: number; documents: number; passages: number; downloadedAt: string };
+  // Pages a paused or dead crawl left on disk; "unreadable" when its summary cannot be read, never null then.
+  savedCrawl: null | { status: "ok"; held: boolean; pages: number; startedAt: string } | { status: "unreadable" };
   activeGeneration: null | {
     id: number;
     activatedAt: string | null;
@@ -1367,6 +1369,16 @@ function graphRetryOf(docify: Docify, sourceId: string): SourceInfo["graphRetry"
   const gen = docify.resumableGeneration(sourceId);
   const resume = gen && graphResumeOf(gen);
   return gen && resume ? { generation: gen.id, documents: resume.base.documents, passages: resume.base.passages, downloadedAt: resume.downloadedAt } : null;
+}
+
+function savedCrawlOf(docify: Docify, sourceId: string): SourceInfo["savedCrawl"] {
+  try {
+    const saved = docify.savedCrawl(sourceId);
+    return saved && { status: "ok", ...saved };
+  } catch (err) {
+    if (err instanceof DocifyError && err.code === "crawl_unreadable") return { status: "unreadable" };
+    throw err;
+  }
 }
 
 export function sources(docify: Docify): SourceInfo[] {
@@ -1395,6 +1407,7 @@ export function sources(docify: Docify): SourceInfo[] {
       refreshCron: JSON.parse(s.options).refreshCron ?? null,
       state,
       graphRetry: graphRetryOf(docify, s.id),
+      savedCrawl: s.kind === "url" ? savedCrawlOf(docify, s.id) : null,
       activeGeneration: active
         ? {
             id: active.id,
