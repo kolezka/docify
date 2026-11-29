@@ -19,6 +19,8 @@ const rendered: string[] = [];
 let failUrl: string | null = null;
 // The start page links to `first` and `second` when set.
 let linked = false;
+// The service answers this URL with a browser-side redirect to the start page `url` (redirected_url).
+let redirectFrom: string | null = null;
 const first = `${url}first`;
 const second = `${url}second`;
 const linkedPage = `<html><body><h1>Start</h1><p>Useful documentation text.</p><a href="first">first</a><a href="second">second</a></body></html>`;
@@ -36,7 +38,8 @@ const service = Bun.serve({
       rendered.push(urls[0]!);
       if (urls[0] === failUrl) return new Response("boom", { status: 500 });
       const params = crawler_config.params;
-      return Response.json({ success: true, results: [{ url: urls[0], html: linked && urls[0] === url ? linkedPage : page, success: true, status_code: 200, redirected_url: urls[0],
+      const startPage = urls[0] === url || urls[0] === redirectFrom;
+      return Response.json({ success: true, results: [{ url: urls[0], html: linked && startPage ? linkedPage : page, success: true, status_code: 200, redirected_url: urls[0] === redirectFrom ? url : urls[0],
         ...(params.screenshot && { screenshot: screenshot.toString("base64") }),
         ...(params.pdf && { pdf: failPdf ? "invalid" : pdf.toString("base64") }),
       }] });
@@ -89,11 +92,11 @@ test("prepare persists artifacts, hashes their bytes, and preserves the active g
 });
 
 // A crawl of the start page and two links whose second link fails the prepare (HTTP 500), so a saved crawl is left behind.
-async function failedAttempt(options: Record<string, unknown>) {
+async function failedAttempt(options: Record<string, unknown>, locator = url) {
   const dir = home();
   const d = newDocify(dir, config);
   linked = true;
-  const id = d.addSource({ library: "web", kind: "url", locator: url, crawlProvider: "crawl4ai", crawl: { maxDepth: 1 } }).id;
+  const id = d.addSource({ library: "web", kind: "url", locator, crawlProvider: "crawl4ai", crawl: { maxDepth: 1 } }).id;
   d.updateSourceCrawler(id, undefined, options);
   failUrl = second;
   await expect(d.prepare(id, { graph: false })).rejects.toThrow("HTTP 500");
@@ -102,7 +105,7 @@ async function failedAttempt(options: Record<string, unknown>) {
   return { d, id, dir };
 }
 const startRenders = () => rendered.filter((u) => u === url).length;
-const reset = () => { screenshot = png; failPdf = false; calls.length = 0; rendered.length = 0; failUrl = null; linked = false; };
+const reset = () => { screenshot = png; failPdf = false; calls.length = 0; rendered.length = 0; failUrl = null; linked = false; redirectFrom = null; };
 
 test("a screenshot captured before a pause is in the continued generation", async () => {
   const { d, id, dir } = await failedAttempt({ captureScreenshot: true });
@@ -137,17 +140,41 @@ test("a freshly captured artifact replaces the restored one of its kind, in the 
     const changed = Buffer.concat([png, Buffer.from([7])]);
     screenshot = changed;
     d.updateSourceCrawler(id, undefined, { captureScreenshot: true, capturePdf: true });
-    failUrl = second;
-    await expect(d.prepare(id, { graph: false, resume: true })).rejects.toThrow("HTTP 500");
-    failUrl = null;
-    expect(startRenders()).toBe(2);
-    expect(readArtifact(dir, id, "screenshot")).toEqual(new Uint8Array(changed));
-    expect(readArtifact(dir, id, "pdf")).toEqual(new Uint8Array(pdf));
+    // This continue restores the old screenshot from disk, finds the PDF missing, renders the start page again and activates.
     const r = await d.prepare(id, { graph: false, resume: true });
+    expect(r.status).toBe("activated");
     expect(startRenders()).toBe(2);
     expect(r.stats.artifacts).toEqual(["screenshot", "pdf"]);
     expect(readFileSync(artifactPath(dir, id, r.generationId, "screenshot.png"))).toEqual(changed);
     expect(readFileSync(artifactPath(dir, id, r.generationId, "page.pdf"))).toEqual(pdf);
+  } finally { d.close(); reset(); }
+});
+
+test("the artifacts of a continued crawl are in the fixed order, so an unchanged site stays unchanged", async () => {
+  const { d, id, dir } = await failedAttempt({ capturePdf: true });
+  try {
+    expect(readArtifact(dir, id, "pdf")).toEqual(new Uint8Array(pdf));
+    d.updateSourceCrawler(id, undefined, { captureScreenshot: true, capturePdf: true });
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(r.status).toBe("activated");
+    expect(r.stats.artifacts).toEqual(["screenshot", "pdf"]);
+    expect((await d.prepare(id, { graph: false })).status).toBe("unchanged");
+  } finally { d.close(); reset(); }
+});
+
+test("a start URL that redirects in the browser keeps its screenshot across a continue", async () => {
+  const start = "http://docs.test/docs";
+  redirectFrom = start;
+  const { d, id, dir } = await failedAttempt({}, start);
+  try {
+    const startAsked = () => rendered.filter((u) => u === start).length;
+    expect(startAsked()).toBe(1);
+    d.updateSourceCrawler(id, undefined, { captureScreenshot: true });
+    const r = await d.prepare(id, { graph: false, resume: true });
+    expect(r.status).toBe("activated");
+    expect(startAsked()).toBe(2);
+    expect(readFileSync(artifactPath(dir, id, r.generationId, "screenshot.png"))).toEqual(png);
+    expect(r.stats.artifacts).toEqual(["screenshot"]);
   } finally { d.close(); reset(); }
 });
 

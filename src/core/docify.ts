@@ -1217,10 +1217,13 @@ export class Docify {
     if (provider === "crawl4ai") {
       // A continued crawl answers the start page from disk, so its artifacts come from disk too.
       const wanted: ArtifactKind[] = [...(runOptions?.captureScreenshot ? ["screenshot" as const] : []), ...(runOptions?.capturePdf ? ["pdf" as const] : [])];
+      // One item per kind, always screenshot before pdf: the order feeds the snapshot hash, so it must not depend on what arrived first.
+      const kindOrder: ArtifactKind[] = ["screenshot", "pdf"];
       const keep = (kind: ArtifactKind, bytes: Uint8Array) => {
         const at = artifacts.findIndex((a) => a.kind === kind);
         if (at < 0) artifacts.push({ kind, bytes });
         else artifacts[at] = { kind, bytes };
+        artifacts.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind));
       };
       for (const restored of recorder.restoreArtifacts(wanted, locator)) keep(restored.kind, restored.bytes);
       const fetcher = crawl4aiFetcher({
