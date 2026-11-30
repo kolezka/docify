@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +15,12 @@ export function repositoryUrl(input: string): string {
     throw new Error("Use an HTTPS repository URL without credentials, query or fragment");
   }
   return u.href;
+}
+
+export function repositoryCacheDirectory(home: string, sourceId: string, locator?: string): string {
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const root = join(home, 'repository-cache', hash(sourceId));
+  return locator === undefined ? root : join(root, hash(locator));
 }
 
 export async function collectRepository(locator: string, limits: CrawlLimits, ignore: RegExp[], signal: AbortSignal | undefined, cache: string, log: CollectLog): Promise<RawDoc[]> {
@@ -47,11 +54,29 @@ export async function collectRepository(locator: string, limits: CrawlLimits, ig
   return readRepositoryTree(join(cache, ".git"), limits, ignore, signal);
 }
 
-export async function readRepositoryTree(repo: string, limits: CrawlLimits, ignore: RegExp[], signal?: AbortSignal): Promise<RawDoc[]> {
+export async function fetchRepository(locator: string, limits: CrawlLimits, ignore: RegExp[], signal: AbortSignal | undefined, repo: string, token?: string): Promise<RawDoc[]> {
+  const url = repositoryUrl(locator);
+  await mkdir(repo, { recursive: true, mode: 0o700 });
+  const git = async (args: string[], auth?: string) => (await exec('git', args, {
+    cwd: repo, maxBuffer: 1024 * 1024, encoding: 'utf8', timeout: limits.timeoutMs, signal,
+    env: { PATH: process.env.PATH, HOME: repo, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'https', LC_ALL: 'C', ...(auth ? { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `http.${url}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${auth}`).toString('base64')}` } : {}) },
+  })).stdout;
+  await git(['init', '--quiet', '--bare', '--template=', '.']);
+  try {
+    await git(['-c', 'http.followRedirects=false', 'fetch', '--no-tags', '--depth=1', '--', url, '+HEAD:refs/docify/pulled'], token);
+  } catch {
+    signal?.throwIfAborted();
+    throw new Error('Repository fetch failed');
+  }
+  const commit = (await git(['rev-parse', '--verify', 'refs/docify/pulled^{commit}'])).trim();
+  return readRepositoryTree(repo, limits, ignore, signal, commit);
+}
+
+export async function readRepositoryTree(repo: string, limits: CrawlLimits, ignore: RegExp[], signal?: AbortSignal, revision = 'HEAD'): Promise<RawDoc[]> {
     const git = async (args: string[], maxBuffer: number) => (await exec("git", args, { encoding: "buffer", maxBuffer, signal, timeout: limits.timeoutMs,
       env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C" },
     })).stdout;
-    const tree = await git(["--git-dir", repo, "ls-tree", "-rlz", "HEAD"], 16 * 1024 * 1024);
+    const tree = await git(["--git-dir", repo, "ls-tree", "-rlz", revision], 16 * 1024 * 1024);
     const docs: RawDoc[] = [];
     let total = 0;
     for (const entry of tree.toString().split("\0")) {

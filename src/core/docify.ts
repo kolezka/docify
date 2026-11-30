@@ -20,7 +20,9 @@ import { LogStore } from "./logs.ts";
 import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
 import { recordingFetcher, SavedEntryWriteError } from "./crawl-record.ts";
 
-import { collectRepository, repositoryUrl } from "./repository.ts";
+import { RepositoryConnectionStore } from './repository-connection-store.ts';
+import { repositoryName, repositoryToken } from '../http/github-repository-connections.ts';
+import { collectRepository, fetchRepository, repositoryCacheDirectory, repositoryUrl } from "./repository.ts";
 
 export type SourceKind = "local" | "url" | "git";
 
@@ -136,6 +138,7 @@ export function validateIgnorePatterns(value: unknown, name: "ignore" | "graphIg
 const compileIgnore = (value: unknown, name: "ignore" | "graphIgnore") => validateIgnorePatterns(value ?? [], name).map((pattern) => new RegExp(pattern));
 
 export interface AddSourceInput {
+  repositoryConnection?: string;
   library: string;
   version?: string | null;
   kind: SourceKind;
@@ -401,12 +404,18 @@ export class Docify {
       if (!/^https?:$/.test(u.protocol)) throw new DocifyError("invalid_input", "only http(s) URLs are supported");
       locator = u.toString();
     }
+    if (input.repositoryConnection !== undefined) {
+      if (input.kind !== 'git') throw new DocifyError('invalid_input', 'Only repository sources support GitHub connections');
+      const connection = this.requireRepositoryConnection(input.repositoryConnection);
+      try { repositoryName(connection.account, locator); }
+      catch { throw new DocifyError('invalid_input', 'Repository must belong to the connected GitHub account'); }
+    }
     const existing = this.getSource(id);
     if (existing) throw new DocifyError("exists", `source ${id} already exists`);
     this.db.run(
       "INSERT INTO sources (id, library, version, kind, locator, options, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       [id, library, version, input.kind === "git" ? "url" : input.kind, locator, JSON.stringify({
-        ...(input.kind === "git" ? { repository: true } : {}),
+        ...(input.kind === "git" ? { repository: true, repositoryConnection: input.repositoryConnection } : {}),
         crawl: input.crawl ?? {},
         ...(input.crawlProvider === undefined ? {} : { crawlProvider: input.crawlProvider }),
         ...(ignore.length ? { ignore } : {}),
@@ -417,6 +426,45 @@ export class Docify {
     );
     this.logs.append(id, `Source registered (${input.kind})`);
     return this.getSource(id)!;
+  }
+
+  assignRepositoryConnection(id: string, connectionKey: string | null): SourceRow {
+    return this.db.transaction(() => {
+      const source = this.requireSource(id);
+      if (source.kind !== 'git') throw new DocifyError('invalid_input', 'Only repository sources support GitHub connections');
+      if (leaseAlive(source.lock_pid, source.lock_at)) throw new DocifyError('busy', `source ${id} is being prepared`);
+      if (connectionKey !== null) {
+        const connection = this.requireRepositoryConnection(connectionKey);
+        try { repositoryName(connection.account, source.locator); }
+        catch { throw new DocifyError('invalid_input', 'Repository must belong to the connected GitHub account'); }
+      }
+      const options = JSON.parse(source.options);
+      if (connectionKey === null) delete options.repositoryConnection;
+      else options.repositoryConnection = connectionKey;
+      this.db.run('UPDATE sources SET options = ? WHERE id = ?', [JSON.stringify(options), id]);
+      return this.requireSource(id);
+    }).immediate();
+  }
+
+  private requireRepositoryConnection(key: string) {
+    const app = process.env.DOCIFY_REPOSITORY_APP_ID;
+    if (!app) throw new DocifyError('invalid_input', 'GitHub repository app is not configured');
+    const store = new RepositoryConnectionStore(this.config.home);
+    try {
+      const entry = store.get(app, key);
+      if (!entry) throw new DocifyError('invalid_input', 'GitHub repository connection is disconnected');
+      return entry;
+    } finally { store.close(); }
+  }
+
+  private async pullRepository(source: SourceRow, limits: CrawlLimits, ignore: RegExp[], log: CollectLog, signal?: AbortSignal) {
+    const key = JSON.parse(source.options).repositoryConnection;
+    if (key === undefined) return collectRepository(source.locator, limits, ignore, signal, join(this.config.home, "repositories", sha256(`${source.id}\0${source.locator}`)), log);
+    const connection = this.requireRepositoryConnection(key);
+    const privateKey = process.env.DOCIFY_REPOSITORY_APP_PRIVATE_KEY;
+    if (!privateKey) throw new DocifyError('invalid_input', 'GitHub repository app private key is not configured');
+    const token = await repositoryToken({ appId: process.env.DOCIFY_REPOSITORY_APP_ID!, privateKey }, connection, source.locator);
+    return fetchRepository(source.locator, limits, ignore, signal, repositoryCacheDirectory(this.config.home, source.id, source.locator), token);
   }
 
   updateSourceCrawler(id: string, provider: CrawlProvider | null | undefined, crawl4ai?: unknown, crawl?: unknown): SourceRow {
@@ -531,6 +579,7 @@ export class Docify {
     })();
     rmSync(join(this.config.home, "snapshots", id), { recursive: true, force: true });
     rmSync(join(this.config.home, "graphify", id), { recursive: true, force: true });
+    if (src.kind === 'git') rmSync(repositoryCacheDirectory(this.config.home, id), { recursive: true, force: true });
     removeSavedCrawl(this.config.home, id);
     this.logs.append(id, "Source removed");
   }
@@ -844,7 +893,7 @@ export class Docify {
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];
       const collectLog: CollectLog = (level, text) => this.logs.append(sourceId, text, "system", level);
       if (provider !== "local" && provider !== "git") this.logs.append(sourceId, `Collecting with ${this.describeProvider(provider as CrawlProvider)}`);
-      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await collectRepository(source.locator, limits, ignore, opts.signal, join(this.config.home, "repositories", sha256(`${sourceId}\0${source.locator}`)), collectLog) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
+      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await this.pullRepository(source, limits, ignore, collectLog, opts.signal) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
       raw.sort((a, b) => a.path.localeCompare(b.path));
       const docHashes = raw.map((d) => ({ d, rawSha: sha256(d.bytes) }));
       const snapshotHash = sha256([...docHashes.map((x) => `${x.d.path}\0${x.rawSha}`), ...artifacts.map((a) => `artifact:${a.kind}\0${sha256(a.bytes)}`)].join("\n"));

@@ -16,6 +16,8 @@ import { compressSnapshots } from "../core/compress-snapshots.ts";
 import { readSnapshotFile } from "../core/snapshot-file.ts";
 import { LogReadError } from "../core/logs.ts";
 import { VERSION } from "../version.ts";
+import { RepositoryConnectionFlow } from '../http/repository-connection-flow.ts';
+import { RepositoryConnectionStore } from '../core/repository-connection-store.ts';
 import { AccountStore, MAX_ACCESS_RULES, MAX_KEYS_PER_USER, MAX_ORG_RULES, MAX_QUERIES_PER_USER, type AccessRule, type KeyRow, type QueryRecord, type UserRow } from "../core/accounts.ts";
 import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
@@ -42,6 +44,7 @@ export interface ApiDeps {
   sourceRoots: string[];
   // Host, token, content type and Origin; null lets the request through.
   guard: (req: Request, bodyType: string, access: Access) => Response | null;
+  repositorySession?: (req: Request) => string | null;
   accounts?: {
     store: AccountStore | null;
     actor: (req: Request) => UserRow | undefined;
@@ -172,6 +175,50 @@ export function createApi(deps: ApiDeps) {
     if (running.has(id)) throw new DocifyError("busy", `${id} already has ${what}`);
   };
   const pinsView = () => ({ project, file: Docify.pinFile(project), pins: Docify.readPins(project) });
+
+  const { DOCIFY_REPOSITORY_APP_ID: repoApp, DOCIFY_REPOSITORY_CLIENT_ID: repoClient, DOCIFY_REPOSITORY_CLIENT_SECRET: repoSecret, DOCIFY_REPOSITORY_CALLBACK_URL: repoCallback } = process.env;
+  const repoFlow = repoApp && repoClient && repoSecret && repoCallback && process.env.DOCIFY_REPOSITORY_APP_PRIVATE_KEY ? new RepositoryConnectionFlow({ appId: repoApp, clientId: repoClient, clientSecret: repoSecret, redirectUri: repoCallback }) : null;
+  const flowOwner = (req: Request, nonce: string) => {
+    const identity = deps.repositorySession?.(req);
+    if (!identity) throw new DocifyError('invalid_input', 'Administrator session required');
+    return JSON.stringify([identity, nonce]);
+  };
+  add({ method: 'post', path: '/api/repository-connections/start', tags: ['Repositories'], summary: 'Authorize GitHub repository access', request: { body: s.jsonBody(s.RepositoryFlowStart) }, responses: { 200: s.json(z.object({ url: z.string() }), 'Authorization URL'), ...s.errors(400) } }, c => {
+    if (!repoFlow) throw new DocifyError('invalid_input', 'GitHub repository app is not configured');
+    return json({ url: repoFlow.start(flowOwner(c.req.raw, valid(c, 'json', s.RepositoryFlowStart).browserNonce)) });
+  });
+  add({ method: 'post', path: '/api/repository-connections/finish', tags: ['Repositories'], summary: 'Connect authorized GitHub installations', request: { body: s.jsonBody(s.RepositoryFlowFinish) }, responses: { 200: s.json(s.Ok, 'Connected'), ...s.errors(400) } }, async c => {
+    if (!repoFlow || !repoApp) throw new DocifyError('invalid_input', 'GitHub repository app is not configured');
+    const { browserNonce, state, code } = valid(c, 'json', s.RepositoryFlowFinish);
+    const entries = await repoFlow.finish(flowOwner(c.req.raw, browserNonce), state, code);
+    const denied = deps.guard(c.req.raw, 'application/json', 'admin');
+    if (denied) return denied;
+    if (!entries.length) throw new DocifyError('invalid_input', 'No active installation. Install the repository app on the selected repositories first.');
+    const connections = new RepositoryConnectionStore(docify.config.home);
+    try { for (const entry of entries) connections.connect(repoApp, entry); } finally { connections.close(); }
+    return json({ ok: true });
+  });
+  add({ method: 'get', path: '/api/repository-connections', tags: ['Repositories'], summary: 'List connected GitHub installations', responses: { 200: s.json(s.RepositoryConnections, 'Connections'), ...s.errors() } }, () => {
+    const appId = process.env.DOCIFY_REPOSITORY_APP_ID;
+    if (!appId) return json({ connections: [] });
+    const connections = new RepositoryConnectionStore(docify.config.home);
+    try { return json({ connections: connections.list(appId) }); } finally { connections.close(); }
+  });
+  add({ method: 'delete', path: '/api/repository-connections/{key}', tags: ['Repositories'], summary: 'Disconnect a GitHub installation', request: { params: s.ConnectionKeyParam }, responses: { 200: s.json(s.Ok, 'Disconnected'), ...s.errors(400, 404) } }, c => {
+    const key = valid(c, 'param', s.ConnectionKeyParam).key;
+    const connections = new RepositoryConnectionStore(docify.config.home);
+    try {
+      if (!connections.get(process.env.DOCIFY_REPOSITORY_APP_ID ?? '', key)) return json({ error: 'Unknown connection', code: 'not_found' }, 404);
+      connections.disconnect(key);
+      return json({ ok: true });
+    } finally { connections.close(); }
+  });
+  add({ method: 'put', path: '/api/sources/{id}/repository-connection', tags: ['Repositories'], summary: 'Assign or clear a GitHub connection', request: { params: s.SourceIdParam, body: s.jsonBody(s.RepositoryAssignment) }, responses: { 200: s.json(s.Ok, 'Assignment saved'), ...s.errors(400, 404, 409) } }, c => {
+    const id = sourceId(c);
+    busyGuard(id);
+    docify.assignRepositoryConnection(id, valid(c, 'json', s.RepositoryAssignment).connection);
+    return json({ ok: true });
+  });
 
   // ---- Accounts ----
   const store = deps.accounts?.store;
@@ -407,7 +454,11 @@ export function createApi(deps: ApiDeps) {
       const { query } = valid(c, "query", s.SourcesQuery);
       if (query !== undefined) return json(discoverSources(docify, query, isMember(c) ? memberView : undefined));
       const list = sources(docify);
-      return json(isMember(c) ? memberView(list) : list);
+      if (isMember(c)) return json(memberView(list));
+      for (const source of list) {
+        if (source.kind === 'git') source.repositoryConnection = JSON.parse(docify.requireSource(source.id).options).repositoryConnection ?? null;
+      }
+      return json(list);
     },
   );
   add(
@@ -434,9 +485,9 @@ export function createApi(deps: ApiDeps) {
           throw new DocifyError("invalid_input", `path does not exist: ${b.locator}`);
         }
         if (!withinSourceRoots(real, sourceRoots)) throw new DocifyError("invalid_input", `local sources must be inside DOCIFY_SOURCE_ROOTS (${sourceRoots.join(delimiter)})`);
-        return json(docify.addSource({ library: b.library, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
+        return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
       }
-      return json(docify.addSource({ library: b.library, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
+      return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
     },
   );
   member(

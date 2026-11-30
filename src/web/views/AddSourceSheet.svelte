@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import Segmented from "../components/Segmented.svelte";
   import Sheet from "../components/Sheet.svelte";
   import StatusIcon from "../components/StatusIcon.svelte";
@@ -16,6 +17,9 @@
 
   let kind = $state<Kind>("url");
   let locator = $state("");
+  let connection = $state('');
+  const github = $derived(kind === 'git' && /^https:\/\/github\.com\//i.test(locator.trim()));
+  $effect(() => { if (!github || !nav.addingSource) connection = ''; });
   let library = $state("");
   let version = $state("");
   let libraryEdited = $state(false);
@@ -117,6 +121,7 @@
       version: versionValue.trim(),
       locator: locator.trim(),
       kind,
+      ...(github && connection ? { repositoryConnection: connection } : {}),
       ...(kind === "url" && crawlProvider ? { crawlProvider } : {}),
       ...(ignore.length ? { ignore } : {}),
       ...(graphIgnore.length ? { graphIgnore } : {}),
@@ -197,8 +202,9 @@
       </div>
     </div>
     <p id="add-locator-hint" class="mx-3.5 mt-1.5 text-[11px] leading-[14px] {errorFor('locator') ? 'font-medium text-bad-text' : 'text-label2'}">
-      {errorFor("locator") ?? (kind === "url" ? "Follows links under this path on the same site." : kind === "git" ? "Indexes documentation and source code from the default branch of a public HTTPS Git repository." : "Markdown, MDX and HTML files in this folder and below.")}
+      {errorFor("locator") ?? (kind === "url" ? "Follows links under this path on the same site." : kind === "git" ? "Indexes documentation and source code from the default branch." : "Markdown, MDX and HTML files in this folder and below.")}
     </p>
+    {#if github}<RepositoryConnectionPicker bind:value={connection} disabled={submitting} />{/if}
 
     <div class={panel({ class: "mt-3.5" })}>
       <div class={row()}>

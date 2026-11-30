@@ -111,7 +111,7 @@ export async function exportStore(docify: Docify): Promise<ExportResult> {
       const entries = new Map<string, Uint8Array<ArrayBuffer>>();
       let sources: string[];
       try {
-        copy.run("UPDATE sources SET lock_pid = NULL, lock_at = NULL");
+        copy.run("UPDATE sources SET lock_pid = NULL, lock_at = NULL, options = json_remove(options, '$.repositoryConnection')");
         // Only a source added after the leases were taken can have one; it never activated.
         copy.run("UPDATE generations SET status = 'failed', error = 'interrupted by export', finished_at = ? WHERE status = 'staging'", [nowIso()]);
         // A failed generation kept for a graph-only retry has no snapshot in the backup, so it goes without its index.
@@ -218,7 +218,7 @@ function prepareStagedDb(file: string, home: string, files: Map<string, Uint8Arr
     }
     checkDocuments(db, files, "invalid_backup");
     db.transaction(() => {
-      db.run("UPDATE sources SET lock_pid = NULL, lock_at = NULL");
+      db.run("UPDATE sources SET lock_pid = NULL, lock_at = NULL, options = json_remove(options, '$.repositoryConnection')");
       db.run("UPDATE generations SET status = 'failed', error = 'interrupted before the backup was made', finished_at = ? WHERE status = 'staging'", [nowIso()]);
       // Stored paths are absolute on the machine that made the backup; rewrite them for this home.
       for (const g of db.query<{ id: number; source_id: string; snapshot_dir: string | null }, []>("SELECT id, source_id, snapshot_dir FROM generations").all()) {
@@ -291,7 +291,7 @@ export async function importStore(docify: Docify, data: Uint8Array, opts: Import
         throw new DocifyError("exists", `the store at ${home} already has ${existing} source(s); import with --force to replace it (the current store is moved aside, not deleted)`);
       }
       // A saved crawl belongs to the old store's sources; it is moved aside and never placed back from the stage.
-      const replaced = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`, "snapshots", CRAWL_DIR, ...(opts.keepConfig ? [] : [CONFIG_FILE])];
+      const replaced = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`, "snapshots", "repository-cache", CRAWL_DIR, ...(opts.keepConfig ? [] : [CONFIG_FILE])];
       // A store with nothing to lose (a fresh, empty database) is dropped, not kept aside.
       const snapshots = join(home, "snapshots");
       const keep = existing > 0 || (!opts.keepConfig && existsSync(configFilePath(home))) || (existsSync(snapshots) && readdirSync(snapshots).length > 0);

@@ -26,6 +26,12 @@ export const errors = (...codes: number[]) =>
 export const json = <T extends z.ZodType>(schema: T, description: string) => ({ description, content: { "application/json": { schema } } });
 export const jsonBody = <T extends z.ZodType>(schema: T) => ({ required: true, content: { "application/json": { schema } } });
 
+export const RepositoryFlowStart = z.object({ browserNonce: z.string().uuid() }).strict();
+export const RepositoryFlowFinish = RepositoryFlowStart.extend({ state: z.string().min(1).max(256), code: z.string().min(1).max(512) });
+export const RepositoryAssignment = z.object({ connection: z.string().uuid().nullable() }).strict();
+export const RepositoryConnections = z.object({ connections: z.array(z.object({ key: z.string().uuid(), account: z.string(), id: z.number().int() })) });
+export const ConnectionKeyParam = z.object({ key: z.string().uuid() });
+
 export const SourceIdParam = z.object({
   id: z.string().min(1).openapi({ param: { name: "id", in: "path" }, description: "Source id, e.g. `bun@1.4.3` (URL-encode it)", example: "bun@1.4.3" }),
 });
@@ -86,6 +92,7 @@ export const SourceInfo = z
     effectiveCrawl: z.object({ maxPages: z.number(), maxDepth: z.number() }).nullable(),
     crawlProvider: z.string().nullable().openapi({ description: "null when the source inherits the global crawler" }),
     effectiveCrawlProvider: z.string().nullable(),
+    repositoryConnection: z.string().nullable().optional(),
     crawl4ai: Crawl4aiOptions.optional(),
     ignore: z.array(z.string()),
     graphIgnore: z.array(z.string()),
@@ -150,6 +157,7 @@ export const Generation = z
 export const AddSourceBody = z
   .object({
     kind: z.enum(["local", "url", "git"]).default("local"),
+    repositoryConnection: z.string().uuid().optional(),
     library: z.string().trim().min(1),
     locator: z.string().trim().min(1).openapi({ description: "Directory path (inside DOCIFY_SOURCE_ROOTS) or start URL" }),
     version: z.string().nullable().optional(),

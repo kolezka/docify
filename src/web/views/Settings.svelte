@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Check, ChevronDown } from "@lucide/svelte";
+  import RepositoryConnections from '../components/RepositoryConnections.svelte';
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
   import Row from "../components/Row.svelte";
@@ -57,6 +58,7 @@
     { id: "crawling", title: "Web Crawling", description: "How URL sources are fetched when preparing. Local folders are always read from disk." },
     { id: "graph", title: "Semantic Graph", description: "Optional Graphify knowledge graph built while preparing. It calls an LLM through the variables below." },
     { id: "storage", title: "Storage", description: "Where Docify keeps its data. Paths that run or load code can only be changed in config.json or the environment." },
+    { id: 'repositories', title: 'GitHub Connections', description: 'Manage the GitHub accounts that Docify can pull repositories from.' },
     { id: "environment", title: "Environment", description: "Variables this server process started with. Change them where you start docify serve, then restart it." },
     { id: "pins", title: "Project Pins", description: "Versions used when a search names a library without a version. Saved right away to .docify.json." },
     {
@@ -507,7 +509,9 @@
         </div>
       {/if}
 
-      {#if section === "pins"}
+      {#if section === 'repositories'}
+        <RepositoryConnections />
+      {:else if section === "pins"}
         {#if pins}
           <Group title="Project">
             <Row label="Folder">
