@@ -111,6 +111,10 @@ CREATE TABLE IF NOT EXISTS node_passages (
   passage_rowid INTEGER NOT NULL REFERENCES passages(rowid) ON DELETE CASCADE,
   PRIMARY KEY (generation_id, node_id, passage_rowid)
 );
+-- Each foreign key column needs an index of its own: deleting a parent row otherwise scans the
+-- child table once per row, and recovering a large interrupted generation took many minutes.
+CREATE INDEX IF NOT EXISTS node_passages_passage ON node_passages(passage_rowid);
+CREATE INDEX IF NOT EXISTS documents_gen ON documents(generation_id);
 `;
 
 export function openDb(home: string): Database {
