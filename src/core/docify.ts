@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } 
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { openDb, nowIso, SCHEMA_VERSION } from "./db.ts";
-import { BYTES_PER_MB, loadConfig, saveConfig, type DocifyConfig } from "./config.ts";
+import { loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
 import { normalize } from "./normalize.ts";
@@ -838,7 +838,7 @@ export class Docify {
       const inGraph = (path: string) => !graphIgnore.some((pattern) => pattern.test(path));
       const provider = source.kind !== "url" ? source.kind : (sourceOpts.crawlProvider ?? this.config.crawlProvider);
       if (provider !== "local" && provider !== "git") validateCrawlProvider(provider);
-      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: this.config.maxTotalMb * BYTES_PER_MB } : {}), ...sourceOpts.crawl };
+      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: totalBytesLimit(this.config.maxTotalMb) } : {}), ...sourceOpts.crawl };
       // A continued crawl keeps the time it first downloaded, since most of its pages are from then.
       const downloadedAt = continued?.startedAt ?? nowIso();
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];
