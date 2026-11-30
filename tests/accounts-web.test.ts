@@ -226,7 +226,13 @@ test("a member can search and read, and cannot manage sources, settings, backups
   expect((await call("/api/search", alice, "POST", { query: "anything" })).status).toBe(200);
   expect((await call(`/api/read/p_${"0".repeat(20)}`, alice)).data.status).toBe("unavailable");
 
+  const nonce = crypto.randomUUID();
   const refused: [string, string, unknown?][] = [
+    ["/api/repository-connections", "GET"],
+    ["/api/repository-connections/start", "POST", { browserNonce: nonce }],
+    ["/api/repository-connections/finish", "POST", { browserNonce: nonce, code: "fixture", state: "fixture" }],
+    [`/api/repository-connections/${nonce}`, "DELETE", {}],
+    ["/api/sources/x@1/repository-connection", "PUT", { connection: null }],
     ["/api/sources", "POST", { library: "x", locator: "/tmp" }],
     ["/api/sources/x@1", "PATCH", { crawlProvider: null }],
     ["/api/sources/x@1", "PATCH", { ignore: ["^changelog/"] }],

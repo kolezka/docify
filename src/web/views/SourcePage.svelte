@@ -6,6 +6,7 @@
   import Row from "../components/Row.svelte";
   import StatusChip from "../components/StatusChip.svelte";
   import StatusIcon from "../components/StatusIcon.svelte";
+  import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import SourceTree from "../components/SourceTree.svelte";
   import Toolbar from "../components/Toolbar.svelte";
   import { api, ApiError, downloadArtifact, errorText, type SourceInfo } from "../lib/api.ts";
@@ -25,6 +26,8 @@
   const s = $derived(sources.byId(nav.sourceId));
 
   let actionBusy = $state(false);
+  let connectionDraft = $state('');
+  let editingConnection = $state(false);
   // Summaries outlive a source switch, so they are tracked per source, not per page.
   let summarizingIds = $state<string[]>([]);
   const summarizing = $derived(!!nav.sourceId && summarizingIds.includes(nav.sourceId));
@@ -70,6 +73,7 @@
       editingIgnore = false;
       ignoreError = null;
       editingLabels = false;
+      editingConnection = false;
       labelError = null;
     });
   });
@@ -93,7 +97,7 @@
     s && !s.crawlProvider && s.effectiveCrawlProvider ? `Global default (${CRAWLER_LABELS[s.effectiveCrawlProvider] ?? s.effectiveCrawlProvider})` : "Global default",
   );
   const primaryLabel = $derived(
-    s?.state === "ready" ? "Update" : s?.state === "failed" ? "Retry" : s?.state === "stale" ? "Prepare Again" : "Prepare",
+    s?.kind === 'git' ? 'Pull' : s?.state === "ready" ? "Update" : s?.state === "failed" ? "Retry" : s?.state === "stale" ? "Prepare Again" : "Prepare",
   );
   const noGraphLabel = $derived(s?.state === "ready" ? "Update Without Graph" : "Prepare Without Graph");
 
@@ -447,6 +451,19 @@
         {/if}
       </Group>
 
+      {#if session.admin && s.kind === 'git' && /^https:\/\/github\.com\//i.test(s.locator)}
+        <Group title="Repository access">
+          {#if editingConnection}
+            <RepositoryConnectionPicker bind:value={connectionDraft} disabled={busy || preparing} />
+            <div class="flex gap-2 p-2">
+              <button class={button({})} disabled={busy || preparing} onclick={async () => { const id = s?.id; if (await run(() => api(`${path}/repository-connection`, { method: 'PUT', body: { connection: connectionDraft || null } })) && id === s?.id) editingConnection = false; }}>Save connection</button>
+              <button class={button({})} disabled={busy} onclick={() => editingConnection = false}>Cancel</button>
+            </div>
+          {:else}
+            <Row label={s.repositoryConnection ? 'GitHub connection assigned' : 'No GitHub connection'}><button class={button({})} disabled={busy || preparing} onclick={() => { connectionDraft = s?.repositoryConnection ?? ''; editingConnection = true; }}>Edit connection</button></Row>
+          {/if}
+        </Group>
+      {/if}
       <Group title="Collection summary" hint={session.admin ? "A generated discovery hint, not cited evidence. Generation sends a documentation sample to the configured OpenAI-compatible graph provider." : "A generated discovery hint, not cited evidence."}>
         <div class="px-3.5 py-3">
           {#if s.summary}

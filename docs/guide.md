@@ -30,7 +30,18 @@ docify add itsdangerous https://github.com/pallets/itsdangerous.git --git
 docify prepare itsdangerous@unknown --no-graph
 ```
 
-In the web UI choose **New Source > Repository** and enter the public HTTPS clone URL. Registration stores the address. Each prepare uses `git` from `PATH` to fetch the default branch and indexes supported documentation and source files by repository-relative path. Search reads the prepared snapshot, not the remote. Use `--ignore` to exclude matching paths. Git credentials, redirects, submodules and symlinks are not used. Without `--git`, an HTTPS address remains a website source.
+In the web UI choose **New Source > Repository** and enter the HTTPS clone URL. Public repositories need no connection. Registration stores the address; **Pull** (or `docify prepare`) fetches the default branch with `git` from `PATH` and indexes supported files by repository-relative path. The first pull creates a bare repository in the store’s `repository-cache/`; later pulls fetch into that copy without merging or pushing. Search uses the active index and never contacts the Git host. If a pull fails, the last active index remains available. Use `--ignore` to exclude paths. Redirects, submodules and symlinks are not followed. Without `--git`, an HTTPS address remains a website source.
+
+### Private GitHub repositories
+
+**Anyone who can search this Docify store can read the indexed content, regardless of their GitHub permissions.** The backup also contains indexed private documents. Disconnecting an installation stops subsequent authenticated pulls; it does not remove indexed documents or copies already exported.
+
+1. Create a dedicated GitHub App with **Contents: Read-only** and **Metadata: Read-only**. Install it on the account or organization that owns the repositories and choose **Only select repositories**. This app is separate from GitHub sign-in for Docify accounts.
+2. Set the app callback to the public HTTPS origin of your Docify server followed by `/auth/repositories/callback`. Set these variables for the Docify server and any process running private prepares: `DOCIFY_REPOSITORY_APP_ID` (numeric app ID), `DOCIFY_REPOSITORY_CLIENT_ID`, `DOCIFY_REPOSITORY_CLIENT_SECRET`, `DOCIFY_REPOSITORY_CALLBACK_URL` (the exact registered callback), and `DOCIFY_REPOSITORY_APP_PRIVATE_KEY` (the PEM contents, not a filename). Keep secrets out of source URLs and store configuration. Restart the service after changing its environment.
+3. As a Docify administrator, open **Settings > GitHub Connections > Connect GitHub** and authorize the app. Use an administrator account or an authenticated shared web-token session; an open server without either cannot start this flow.
+4. Select the matching GitHub connection when adding a repository, or open an existing source and choose **Repository access > Edit connection**. Choose **Pull** to index it. Each authenticated fetch requests a short-lived read token for that repository only.
+
+Backups do not transfer live connections, source assignments or Git caches. After importing a backup, explicitly assign a local connection before pulling a private source.
 
 ## Collection summaries and discovery
 

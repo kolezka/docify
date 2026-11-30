@@ -1331,6 +1331,7 @@ export function open(docify: Docify, input: OpenInput): OpenResult {
 }
 
 export interface SourceInfo {
+  repositoryConnection?: string | null;
   summary: SourceSummary | null;
   id: string;
   title: string | null;

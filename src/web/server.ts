@@ -359,6 +359,12 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
     routes: {
       "/healthz": { GET: () => json({ ok: true, version: VERSION }) },
       "/mcp": mcpRoute,
+      '/auth/repositories/callback': { GET: (req: Request) => {
+        const params = new URL(req.url).searchParams;
+        const fragment = new URLSearchParams({ repositoryReturn: '1' });
+        for (const key of ['state', 'code']) if (params.has(key)) fragment.set(key, params.get(key)!.slice(0, 512));
+        return redirect(`/#${fragment}`, []);
+      } },
       "/auth/github": { GET: signInStart },
       "/auth/github/callback": { GET: signInCallback },
       "/api/docs": { GET: docs(() => DOCS_PAGE, "text/html; charset=utf-8", { ...PAGE_HEADERS, "cache-control": "no-store" }) },
@@ -401,6 +407,7 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
     },
   });
   const api = createApi({
+    repositorySession: req => store ? cookieOf(req, SESSION_COOKIE) : token,
     docify, project, sourceRoots, guard, noTimeout: (req) => server.timeout(req, 0),
     accounts: {
       store, actor: (req) => actors.get(req), remember,

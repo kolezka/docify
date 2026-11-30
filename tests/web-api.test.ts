@@ -31,6 +31,46 @@ async function setup() {
   return { d, roots, call, port: server.port };
 }
 
+test('repository connection settings and assignment require the web credential', async () => {
+  const { d, call, port } = await setup();
+  const source = d.addSource({ library: 'repo', kind: 'git', locator: 'https://github.com/example/docs' });
+  const path = `/api/sources/${encodeURIComponent(source.id)}/repository-connection`;
+  for (const [url, method] of [['/api/repository-connections', 'GET'], [path, 'PUT']] as const) {
+    const denied = await fetch(`http://127.0.0.1:${port}${url}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'PUT' ? '{}' : undefined });
+    expect(denied.status).toBe(401);
+  }
+  expect((await call('/api/repository-connections')).data.connections).toEqual([]);
+  expect((await call(path, 'PUT', { connection: null })).status).toBe(200);
+  expect((await call(path, 'PUT', {})).status).toBe(400);
+});
+
+test('an open server cannot start repository OAuth with a caller-supplied header', async () => {
+  const config = { DOCIFY_WEB_TOKEN: undefined, DOCIFY_REPOSITORY_APP_ID: '1', DOCIFY_REPOSITORY_CLIENT_ID: 'fixture', DOCIFY_REPOSITORY_CLIENT_SECRET: 'fixture', DOCIFY_REPOSITORY_CALLBACK_URL: 'https://example.invalid/callback', DOCIFY_REPOSITORY_APP_PRIVATE_KEY: 'fixture' };
+  const previous = Object.keys(config).map(key => [key, process.env[key]] as const);
+  const d = newDocify(tempDir());
+  try {
+    for (const [key, value] of Object.entries(config)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    const server = await startServer(0, { docify: d, quiet: true, project: tempDir() });
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.port}/api/repository-connections/start`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-docify-token': 'not-configured' }, body: JSON.stringify({ browserNonce: crypto.randomUUID() }) });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'Administrator session required' });
+    } finally { server.stop(true); }
+  } finally {
+    for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    d.close();
+  }
+});
+
+test('repository OAuth callback returns only code and state to the same origin without caching', async () => {
+  const { port } = await setup();
+  const res = await fetch(`http://127.0.0.1:${port}/auth/repositories/callback?code=one&state=two&next=https://example.invalid`, { redirect: 'manual' });
+  expect(res.status).toBe(302);
+  expect(res.headers.get('location')).toBe('/#repositoryReturn=1&state=two&code=one');
+  expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(res.headers.get('cache-control')).toBe('no-store');
+});
+
 // A prepared local source with two documents, built without the API.
 async function prepared(d: ReturnType<typeof newDocify>, roots: string) {
   const dir = writeDocs(join(roots, "docs"), {

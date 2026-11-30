@@ -1,5 +1,7 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { Database } from "bun:sqlite";
+import { createHash } from 'node:crypto';
+import { RepositoryConnectionStore } from '../src/core/repository-connection-store.ts';
 import { existsSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Docify, DocifyError } from "../src/core/docify.ts";
@@ -104,6 +106,48 @@ test("an exported store imports into an empty home and answers the same queries"
     expect(g.snapshot_dir!.startsWith(dstHome)).toBe(true);
   }
   expect(dst.db.query<{ n: number }, []>("SELECT count(*) AS n FROM sources WHERE lock_pid IS NOT NULL").get()!.n).toBe(0);
+});
+
+test('export omits live repository access and import strips even a locally valid assignment', async () => {
+  const sourceHome = tempDir(), destHome = tempDir();
+  const origin = fresh(sourceHome), dest = fresh(destHome);
+  const local = new RepositoryConnectionStore(destHome), remote = new RepositoryConnectionStore(sourceHome);
+  try {
+    const source = origin.addSource({ library: 'repo', kind: 'git', locator: 'https://github.com/team/docs' });
+    const remoteKey = remote.connect('42', { account: 'team', id: 7 }).key;
+    const localKey = local.connect('42', { account: 'team', id: 8 }).key;
+    const attach = (db: Database, key: string) => db.run("UPDATE sources SET options=json_set(options,'$.repositoryConnection',?) WHERE id=?", [key, source.id]);
+    attach(origin.db, remoteKey);
+    writeDocs(join(sourceHome, 'repository-cache'), { sentinel: 'cached fixture' });
+    const archive = (await exportStore(origin)).bytes;
+    expect(JSON.parse(origin.requireSource(source.id).options).repositoryConnection).toBe(remoteKey);
+    const entries = await new Bun.Archive(archive).files();
+    expect([...entries.keys()].filter(k => /repository-cache|repository-connections/.test(k))).toEqual([]);
+    const copyPath = join(sourceHome, 'archive-copy.sqlite');
+    writeFileSync(copyPath, new Uint8Array(await entries.get('docify.sqlite')!.arrayBuffer()));
+    const copy = new Database(copyPath);
+    try {
+      const row = copy.query<{ options: string }, [string]>('SELECT options FROM sources WHERE id=?').get(source.id)!;
+      expect(JSON.parse(row.options).repository).toBe(true);
+      expect(JSON.parse(row.options).repositoryConnection).toBeUndefined();
+      attach(copy, localKey);
+    } finally { copy.close(); }
+    const imported = await rebuild(archive, files => {
+      const bytes = readFileSync(copyPath);
+      files.set('docify.sqlite', bytes);
+      const manifest = JSON.parse(new TextDecoder().decode(files.get('docify-backup.json')));
+      manifest.files['docify.sqlite'] = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+      files.set('docify-backup.json', new TextEncoder().encode(JSON.stringify(manifest)));
+    });
+    dest.addSource({ library: 'old', kind: 'git', locator: 'https://github.com/team/old' });
+    writeDocs(join(destHome, 'repository-cache'), { sentinel: 'old destination cache' });
+    const { movedAside } = await importStore(dest, imported, { force: true });
+    expect(existsSync(join(destHome, 'repository-cache'))).toBe(false);
+    expect(readFileSync(join(movedAside!, 'repository-cache', 'sentinel'), 'utf8')).toBe('old destination cache');
+    expect(dest.requireSource(source.id).kind).toBe('git');
+    expect(JSON.parse(dest.requireSource(source.id).options).repositoryConnection).toBeUndefined();
+    expect(local.get('42', localKey)?.id).toBe(8);
+  } finally { local.close(); remote.close(); }
 });
 
 test("import keeps the backup's settings but never its machine paths", async () => {
