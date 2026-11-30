@@ -174,6 +174,11 @@ test("prepare enforces the configured total size in megabytes and honors existin
     await expect(d.prepare(id, { graph: false, fetcher: bigFetcher })).rejects.toThrow("crawl exceeded the 1 MB total size limit");
     d.saveConfig({ maxTotalMb: 2 });
     expect((await d.prepare(id, { graph: false, fetcher: bigFetcher })).status).toBe("activated");
+    // 0 turns the total limit off.
+    d.saveConfig({ maxTotalMb: 1 });
+    await expect(d.prepare(id, { graph: false, fetcher: bigFetcher })).rejects.toThrow("total size limit");
+    d.saveConfig({ maxTotalMb: 0 });
+    expect((await d.prepare(id, { graph: false, fetcher: bigFetcher })).status).toBe("unchanged");
     // Source overrides written before the setting changed are still in bytes.
     const limited = d.addSource({ library: "override", kind: "url", locator: url, crawlProvider: "builtin", crawl: { maxTotalBytes: 10 } }).id;
     await expect(d.prepare(limited, { graph: false, fetcher })).rejects.toThrow("crawl exceeded the 10 B total size limit");

@@ -209,9 +209,10 @@
     for (const key of ["embeddingDims", "embeddingTimeoutSeconds", "strongVectorSim", "weakVectorSim", "lexicalWeight", "keepGenerations", "crawl4aiTimeoutSeconds", "browserlessTimeoutSeconds"] as const) {
       if (typeof form[key] !== "number" || Number.isNaN(form[key])) e[key] = "enter a number";
     }
-    for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000], ["maxTotalMb", 1, 1000]] as const) {
+    for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000]] as const) {
       if (!Number.isSafeInteger(form[key]) || form[key] < min || form[key] > max) e[key] = `enter a whole number from ${min} to ${max}`;
     }
+    if (!Number.isSafeInteger(form.maxTotalMb) || form.maxTotalMb < 0 || form.maxTotalMb > Math.floor(Number.MAX_SAFE_INTEGER / 1_000_000)) e.maxTotalMb = "enter a whole number, 0 for no limit";
     if (form.graphEnabled) Object.assign(e, graphErrors(form.graph));
     if (!e.strongVectorSim && !e.weakVectorSim && form.weakVectorSim > form.strongVectorSim) e.weakVectorSim = "must not be above strong match similarity";
     return e;
@@ -649,7 +650,7 @@
         <Group title="Crawl limits" hint="Defaults for URL sources. Individual sources can override these limits.">
           {@render field(form, "maxPages", "Max pages", { number: true, min: "1", max: "100000", step: "1", width: "w-[140px]" })}
           {@render field(form, "maxDepth", "Max depth", { sub: "0 fetches only the start page", number: true, min: "0", max: "1000", step: "1", width: "w-[140px]" })}
-          {@render field(form, "maxTotalMb", "Max total size", { sub: "Total downloaded content per URL source; larger limits use more memory", number: true, min: "1", max: "1000", step: "1", unit: "MB", width: "w-[140px]" })}
+          {@render field(form, "maxTotalMb", "Max total size", { sub: "Total downloaded content per URL source; 0 means no limit. Larger limits use more memory", number: true, min: "0", step: "1", unit: "MB", width: "w-[140px]" })}
         </Group>
         <Group
           title="Crawl4AI"

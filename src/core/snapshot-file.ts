@@ -7,8 +7,8 @@ import { sha256 } from "./hash.ts";
 // Stores and backups made before that hold plain files, so every reader accepts both.
 
 const GZ = ".gz";
-// One document is never larger than the largest total crawl limit (maxTotalMb, 1000 MB).
-// A backup is untrusted, so unpacking stops there.
+// One document is bounded by the per-page limit (maxBytesPerPage), far below this.
+// A backup is untrusted, so unpacking stops here.
 const MAX_CONTENT_BYTES = 1_000_000_000;
 
 // Snapshot file of a document, relative to its generation directory, from the stored absolute path.

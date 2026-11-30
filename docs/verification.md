@@ -343,3 +343,12 @@ Branch `fix-graph-malformed-edges` on `cfd62b7`, macOS, Bun 1.4.4. A prepare of 
 - The real `graph.json` was copied from the host and imported into a scratch store by the changed code through a runner that returns it: activated, 18,362 nodes, 31,357 edge rows (23,284 edges and 8,073 group rows), `graphDropped: 2`. The scratch store has one unrelated page, so this checks the import, not grounding or coverage.
 - `bun test`: 378 pass, 0 fail in 62 files. `bun run typecheck`: exit 0.
 - Not verified: a prepare of that source on the hosted service with this change (it needs a merge and a deploy), and whether the 12 documents without nodes fill in on a retry. `graphDropped` is in the generation stats and in Logs; the web UI does not show it.
+
+## 2026-11-30: no upper bound on the total crawl size
+
+Branch `feat-unlimited-crawl-size` on `b43442c`, macOS, Bun 1.4.4. `maxTotalMb` had to be 1 to 1000; it now takes any whole number of 0 or more, and 0 means no total limit (`totalBytesLimit()` in `config.ts`). The per-page limit (`maxBytesPerPage`) and the 1 GB gunzip cap in `snapshot-file.ts`, which a single document never reaches, are unchanged.
+
+- `tests/config.test.ts`: 0, 1001 and 1,000,000 are accepted; -1, 1.5 and text are refused; an old `maxTotalBytes` of 5,000,000,000 reads as 5000. `tests/web.test.ts`: `PUT /api/config` takes 5000 and 0, refuses -1.
+- `tests/per-source-crawler.test.ts`: the same 1.2 MB crawl fails at `maxTotalMb: 1` and passes at 0. With `totalBytesLimit()` changed back to plain multiplication it fails with `crawl exceeded the 0 B total size limit`; the file was restored from a copy afterwards.
+- `bun run typecheck`: exit 0. `bun test`: 522 pass, 1 fail in 82 files. The failure, `source progress polls preserve the document tree until the active generation changes` in `tests/document-polling.test.ts`, fails the same way (`Expected: true, Received: false`) on unchanged `b43442c`.
+- Not verified: the Settings field in a browser.
