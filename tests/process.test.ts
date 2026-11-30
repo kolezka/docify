@@ -3,11 +3,16 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DocifyError } from "../src/core/docify.ts";
 import { search, sources } from "../src/core/search.ts";
+import { chain, embedServer, fakeSite, SITE } from "./helpers/crawl-site.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
 
 const CHILD = join(import.meta.dir, "helpers", "prepare-child.ts");
 const cleanup: string[] = [];
-afterAll(() => cleanup.forEach((p) => rmSync(p, { recursive: true, force: true })));
+const embed = embedServer();
+afterAll(() => {
+  embed.stop();
+  cleanup.forEach((p) => rmSync(p, { recursive: true, force: true }));
+});
 
 async function waitFor(check: () => boolean, ms = 30_000) {
   const end = Date.now() + ms;
@@ -86,3 +91,42 @@ test("concurrent readers never see a mix of generations while another process re
   expect(generationsSeen.size).toBeGreaterThan(1);
   d.close();
 }, 120_000);
+
+test("a crawl killed in collect is continued from another process", async () => {
+  const docs = (d: ReturnType<typeof newDocify>, gen: number) => d.db.query("SELECT path, raw_sha256 FROM documents WHERE generation_id = ? ORDER BY path").all(gen);
+  const source = { library: "site", version: "1", kind: "url" as const, locator: SITE, crawlProvider: "builtin" as const };
+  const home = tempDir();
+  const wholeHome = tempDir();
+  cleanup.push(home, wholeHome);
+  const d = newDocify(home, embed.config);
+  const id = d.addSource(source).id;
+  const whole = newDocify(wholeHome, embed.config);
+  whole.addSource(source);
+  const uninterrupted = docs(whole, (await whole.prepare(id, { graph: false, fetcher: fakeSite(chain(8)).fetcher })).generationId);
+  whole.close();
+
+  const child = Bun.spawn(["bun", CHILD, home, id, "crawl", (embed.config as { embeddingUrl: string }).embeddingUrl], { stdout: "pipe", stderr: "inherit" });
+  const reader = child.stdout.getReader();
+  let out = "";
+  const end = Date.now() + 30_000;
+  while (!out.includes("HANGING") && Date.now() < end) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    out += new TextDecoder().decode(value);
+  }
+  expect(out).toContain("HANGING");
+  child.kill("SIGKILL");
+  await child.exited;
+
+  expect(sources(d).find((s) => s.id === id)!.savedCrawl).toMatchObject({ status: "ok", held: true });
+  expect(d.savedCrawl(id)!.pages).toBeGreaterThan(0);
+  expect(d.recoverInterrupted()).toBe(1);
+  expect(d.savedCrawl(id)).toMatchObject({ held: true });
+  await expect(d.prepare(id, { graph: false, fetcher: fakeSite(chain(8)).fetcher })).rejects.toMatchObject({ code: "crawl_saved" });
+  const second = fakeSite(chain(8));
+  const r = await d.prepare(id, { graph: false, resume: true, fetcher: second.fetcher });
+  expect(second.calls).not.toContain(SITE);
+  expect(second.calls.length).toBeGreaterThan(0);
+  expect(docs(d, r.generationId)).toEqual(uninterrupted);
+  d.close();
+}, 60_000);

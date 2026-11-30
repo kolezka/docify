@@ -1,12 +1,13 @@
-import { test, expect, beforeAll, afterAll } from "bun:test";
+import { test, expect, beforeAll, afterAll, setSystemTime } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from 'node:crypto';
 import { RepositoryConnectionStore } from '../src/core/repository-connection-store.ts';
-import { existsSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Docify, DocifyError } from "../src/core/docify.ts";
 import { exportStore, importStore } from "../src/core/backup.ts";
 import { open, read, search } from "../src/core/search.ts";
+import { crawlDir, writeEntry, writeSummary } from "../src/core/crawl-save.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
 
 // A local stand-in for an embedding server, so these tests need no model files.
@@ -311,4 +312,75 @@ test("a failed attempt kept for a graph-only retry stays out of the backup", asy
   expect((await search(dst, { query: "frobnicate function", library: "lib" })).status).toBe("ok");
   // The source store still has its kept attempt.
   expect(d.resumableGeneration("lib@1")?.id).toBe(kept.id);
+});
+
+// A URL source with a crawl saved the way a paused crawl leaves it, written without any fetching.
+function saveCrawl(d: Docify, home: string) {
+  const id = d.addSource({ library: "lib", version: "1", kind: "url", locator: "https://docs.example.test/lib/" }).id;
+  writeSummary(home, id, { version: 1, startUrl: "https://docs.example.test/lib/", provider: "builtin", render: "none", startedAt: "2026-11-25T10:00:00.000Z", held: true, pages: 1 });
+  writeEntry(home, id, { url: "https://docs.example.test/lib/", status: 200, contentType: "text/html", location: null, body: new TextEncoder().encode("<h1>Lib</h1>") });
+  return id;
+}
+
+test("an export does not contain a saved crawl", async () => {
+  const home = tempDir();
+  const d = fresh(home);
+  const id = saveCrawl(d, home);
+  expect(d.savedCrawl(id)).not.toBeNull();
+  expect(existsSync(join(crawlDir(home, id), "crawl.json"))).toBe(true);
+
+  const paths = [...(await new Bun.Archive((await exportStore(d)).bytes).files()).keys()];
+  // Positive control: the listing is real, so the absence below means something.
+  expect(paths).toContain("docify.sqlite");
+  expect(paths.filter((p) => p.startsWith("crawls") || p.includes("crawl.json"))).toEqual([]);
+});
+
+test("an import moves the saved crawl aside with the old store", async () => {
+  const dstHome = tempDir();
+  const dst = fresh(dstHome);
+  // Same id as a source in the backup, so a leftover crawl would be taken for the imported source's.
+  const id = saveCrawl(dst, dstHome);
+  expect(id).toBe("lib@1");
+  const summaryPath = join(crawlDir(dstHome, id), "crawl.json");
+  const before = readFileSync(summaryPath);
+
+  const r = await importStore(dst, backup, { force: true });
+  expect(r.movedAside).not.toBeNull();
+  expect(existsSync(join(dstHome, "crawls"))).toBe(false);
+  const kept = join(r.movedAside!, "crawls", id, "crawl.json");
+  expect(existsSync(kept)).toBe(true);
+  expect(readFileSync(kept).equals(before)).toBe(true);
+  expect(dst.listSourceRows().map((s) => s.id).sort()).toEqual(["lib@1", "other@2"]);
+  expect(dst.savedCrawl(id)).toBeNull();
+});
+
+test("a failed swap puts the saved crawl back with the rest of the old store", async () => {
+  const dstHome = tempDir();
+  writeFileSync(join(dstHome, "config.json"), JSON.stringify({ lexicalWeight: 1 }));
+  const dst = fresh(dstHome);
+  const id = saveCrawl(dst, dstHome);
+  const summaryPath = join(crawlDir(dstHome, id), "crawl.json");
+  const before = readFileSync(summaryPath);
+
+  // A fixed clock names the aside directory; a non-empty directory where config.json is moved to makes that move fail,
+  // after the database, the snapshots and crawls were already moved aside.
+  setSystemTime(new Date("2026-11-29T12:00:00.000Z"));
+  try {
+    const aside = `${dstHome}.before-import-2026-11-29T12-00-00-000Z`;
+    mkdirSync(join(aside, "config.json"), { recursive: true });
+    writeFileSync(join(aside, "config.json", "blocker"), "x");
+    const err = await importStore(dst, backup, { force: true }).then(
+      () => null,
+      (e) => e,
+    );
+    // Positive control: the import really failed in the swap, not before it.
+    expect(err).toBeInstanceOf(Error);
+    expect(existsSync(aside)).toBe(false);
+  } finally {
+    setSystemTime();
+  }
+  expect(readFileSync(summaryPath).equals(before)).toBe(true);
+  expect(dst.listSourceRows().map((s) => s.id)).toEqual([id]);
+  expect(dst.savedCrawl(id)).not.toBeNull();
+  expect(JSON.parse(readFileSync(join(dstHome, "config.json"), "utf8"))).toEqual({ lexicalWeight: 1 });
 });

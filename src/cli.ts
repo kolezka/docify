@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Docify, DocifyError, sourceLabels, validateGroups, type CrawlProvider } from "./core/docify.ts";
 import { summarizeSource } from "./core/summary.ts";
-import { discoverSources, open, outline, read, renderSources, scope, search, searchMany, sources, type Mode } from "./core/search.ts";
+import { discoverSources, open, outline, read, renderSavedCrawls, renderSources, scope, search, searchMany, sources, type Mode } from "./core/search.ts";
 import { embedTexts, loadEmbedder } from "./core/embed.ts";
 import { exportStore, importStore } from "./core/backup.ts";
 import { compressSnapshots } from "./core/compress-snapshots.ts";
@@ -37,6 +37,11 @@ Preparation (may use the network or the configured graph provider):
   prepare <source-id> --graph-only [--force]
                                 retry only the graph after a prepare failed in the graph phase,
                                 from that attempt's saved snapshot, passages and vectors (no collecting)
+  prepare <source-id> --resume | --restart
+                                the pages of an interrupted or failed crawl are kept: --resume continues
+                                with them, --restart crawls again from the start; after Ctrl+C a plain
+                                prepare refuses until you choose one
+  discard <source-id>           delete the saved crawl of a source
   remove <source-id>
 
 Queries (local and offline only):
@@ -101,6 +106,8 @@ async function main(argv: string[]) {
       json: { type: "boolean" },
       "no-graph": { type: "boolean" },
       "graph-only": { type: "boolean" },
+      resume: { type: "boolean" },
+      restart: { type: "boolean" },
       summary: { type: "boolean" },
       force: { type: "boolean" },
       "keep-config": { type: "boolean" },
@@ -219,7 +226,13 @@ async function main(argv: string[]) {
         }, 2000);
         try {
           if (values["graph-only"] && values["no-graph"]) throw new DocifyError("invalid_input", "use either --graph-only or --no-graph");
-          const r = await docify.prepare(id, { graph: !values["no-graph"], graphOnly: values["graph-only"], force: values.force, signal: controller.signal });
+          let r;
+          try {
+            r = await docify.prepare(id, { graph: !values["no-graph"], graphOnly: values["graph-only"], force: values.force, resume: values.resume, restart: values.restart, signal: controller.signal });
+          } catch (err) {
+            if (controller.signal.aborted && !values["graph-only"]) tellPaused(docify, id);
+            throw err;
+          }
           console.log(`${r.status} ${r.sourceId} generation ${r.generationId}: ${JSON.stringify(r.stats)}`);
           const missing = (r.stats.graphMissing as string[] | undefined) ?? [];
           const warned = ((r.stats.graphWarnings as string[] | undefined) ?? []).length > 0;
@@ -244,6 +257,12 @@ async function main(argv: string[]) {
         docify.removeSource(positionals[0] ?? "");
         console.log(`removed ${positionals[0]}`);
         break;
+      case "discard": {
+        const id = positionals[0];
+        if (!id) throw new DocifyError("invalid_input", "usage: docify discard <source-id>");
+        console.log(docify.discardSavedCrawl(id) ? `discarded ${id}` : `nothing saved for ${id}`);
+        break;
+      }
       case "summarize": {
         const id = positionals[0];
         if (!id) throw new DocifyError("invalid_input", "usage: docify summarize <source-id> [--force]");
@@ -261,6 +280,8 @@ async function main(argv: string[]) {
       case "sources": {
         const list = positionals.length ? discoverSources(docify, positionals.join(" ")) : sources(docify);
         console.log(values.json ? JSON.stringify(list, null, 2) : positionals.length && !list.length ? "No matching documentation collections. Run docify sources to list all sources." : renderSources(list));
+        const crawls = values.json ? "" : renderSavedCrawls(list);
+        if (crawls) console.log(`\n${crawls}`);
         break;
       }
       case "search": {
@@ -354,6 +375,18 @@ async function main(argv: string[]) {
     }
   } finally {
     docify.close();
+  }
+}
+
+function tellPaused(docify: Docify, id: string) {
+  try {
+    const saved = docify.savedCrawl(id);
+    if (!saved) return;
+    console.error(`paused ${id}: ${saved.pages} pages saved from a crawl started ${saved.startedAt}`);
+    console.error(`continue:   docify prepare ${id} --resume`);
+    console.error(`start over: docify prepare ${id} --restart`);
+  } catch {
+    // Never replace the error that stopped the prepare.
   }
 }
 

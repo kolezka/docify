@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, DEFAULT_GRAPH, describeConfig, docifyHome, loadConfig, saveConfig, validateConfigPatch } from "../src/core/config.ts";
+import { BYTES_PER_MB, ConfigError, DEFAULT_GRAPH, MAX_TOTAL_MB, describeConfig, docifyHome, loadConfig, saveConfig, validateConfigPatch } from "../src/core/config.ts";
 import { tempDir } from "./helpers.ts";
 
 test("the store defaults to ~/.config/docify, and a store left in ~/.cache/docify is used until it is moved", () => {
@@ -178,7 +178,9 @@ test("crawl limits have validated persisted global defaults", () => {
   saveConfig(home, { maxPages: 123, maxDepth: 0, maxTotalMb: 100 });
   expect(loadConfig(home)).toMatchObject({ maxPages: 123, maxDepth: 0, maxTotalMb: 100 });
   expect(describeConfig(loadConfig(home)).values.maxTotalMb).toBe(100);
-  for (const value of [0, -1, 1.5, "3", 1001]) expect(() => validateConfigPatch({ maxTotalMb: value })).toThrow();
+  for (const value of [-1, 1.5, "3", Number.MAX_SAFE_INTEGER]) expect(() => validateConfigPatch({ maxTotalMb: value })).toThrow();
+  // No upper bound any more, and 0 turns the limit off.
+  for (const value of [0, 1001, 1_000_000]) expect(validateConfigPatch({ maxTotalMb: value })).toEqual({ maxTotalMb: value });
   expect(() => validateConfigPatch({ maxTotalBytes: 100_000_000 })).toThrow("unknown setting");
   for (const value of [0, -1, 1.5, "3", 100001]) expect(() => validateConfigPatch({ maxPages: value })).toThrow();
   for (const value of [-1, 1.5, "3", 1001]) expect(() => validateConfigPatch({ maxDepth: value })).toThrow();
@@ -199,13 +201,18 @@ test("a config.json that still names the crawl limit in bytes is read as megabyt
   const file = join(home, "config.json");
   const write = (value: unknown) => writeFileSync(file, JSON.stringify(value));
   // Rounded up, so a crawl that fitted under the old limit still fits.
-  for (const [bytes, mb] of [[100_000_000, 100], [1, 1], [1_500_000, 2], [1_000_000_000, 1000]] as const) {
+  for (const [bytes, mb] of [[100_000_000, 100], [1, 1], [1_500_000, 2], [1_000_000_000, 1000], [5_000_000_000, 5000]] as const) {
     write({ maxTotalBytes: bytes });
     expect(loadConfig(home).maxTotalMb).toBe(mb);
   }
+  // The largest legacy value is the largest maxTotalMb, so the error names the key the file holds.
+  write({ maxTotalBytes: MAX_TOTAL_MB * BYTES_PER_MB });
+  expect(loadConfig(home).maxTotalMb).toBe(MAX_TOTAL_MB);
+  write({ maxTotalBytes: MAX_TOTAL_MB * BYTES_PER_MB + 1 });
+  expect(() => loadConfig(home)).toThrow(/^maxTotalBytes /);
   write({ maxTotalBytes: 100_000_000, maxTotalMb: 7 });
   expect(loadConfig(home).maxTotalMb).toBe(7);
-  for (const bad of [{ maxTotalBytes: 0 }, { maxTotalBytes: "5" }, { maxTotalBytes: 1_000_000_001 }, { maxTotalMb: 0 }, { maxTotalMb: 1.5 }]) {
+  for (const bad of [{ maxTotalBytes: 0 }, { maxTotalBytes: "5" }, { maxTotalMb: -1 }, { maxTotalMb: 1.5 }]) {
     write(bad);
     expect(() => loadConfig(home)).toThrow(ConfigError);
   }

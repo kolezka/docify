@@ -1,13 +1,14 @@
 // Queries must never write: no DB change and no file removal, even when the store holds a
 // staging generation left by a dead writer. Readers derive the interrupted state instead.
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { pidAlive, type Docify } from "../src/core/docify.ts";
 import { open, outline, read, scope, search, searchMany, sources } from "../src/core/search.ts";
 import { createMcpServer } from "../src/mcp/tools.ts";
+import { chain, fakeSite, SITE } from "./helpers/crawl-site.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
 
 const DEAD_PID = 4_000_000;
@@ -150,5 +151,47 @@ test("prepare still recovers an interrupted generation: failed, rows and directo
     expect(d.db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM passages WHERE generation_id = ?").get(id)!.n).toBe(0);
   }
   for (const dir of dirs) expect(existsSync(dir)).toBe(false);
+  d.close();
+});
+
+// Every file under dir with its size and mtime, so a rewrite that keeps the size still shows.
+function listing(dir: string): { path: string; size: number; mtimeMs: number }[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => {
+      const path = join(e.parentPath, e.name);
+      const st = statSync(path);
+      return { path, size: st.size, mtimeMs: st.mtimeMs };
+    })
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+test("listing sources with a saved crawl writes nothing", async () => {
+  const home = tempDir();
+  cleanup.push(home);
+  const d = newDocify(home);
+  const id = d.addSource({ library: "site", version: "1", kind: "url", locator: SITE, crawlProvider: "builtin" }).id;
+  const site = fakeSite(chain(8));
+  const controller = new AbortController();
+  site.before((url) => {
+    if (url === SITE + "p4") controller.abort();
+  });
+  await expect(d.prepare(id, { graph: false, signal: controller.signal, fetcher: site.fetcher })).rejects.toMatchObject({ code: "cancelled" });
+  expect(d.savedCrawl(id)).toMatchObject({ held: true });
+
+  const before = { store: storeState(d), crawls: listing(join(home, "crawls")) };
+  expect(before.crawls.length).toBeGreaterThan(1);
+  expect(sources(d).find((x) => x.id === id)!.savedCrawl).toMatchObject({ status: "ok", held: true });
+
+  const server = createMcpServer(d, home);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(b);
+  const r = await client.callTool({ name: "docs_sources", arguments: {} });
+  expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+  await client.close();
+
+  expect({ store: storeState(d), crawls: listing(join(home, "crawls")) }).toEqual(before);
   d.close();
 });

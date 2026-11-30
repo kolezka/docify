@@ -64,7 +64,7 @@ export interface DocifyConfig {
   crawlProvider: "builtin" | "crawl4ai";
   maxPages: number;
   maxDepth: number;
-  maxTotalMb: number; // 1 MB = 1,000,000 bytes
+  maxTotalMb: number; // 1 MB = 1,000,000 bytes; 0 means no limit
   crawl4aiUrl: string;
   // Name of the environment variable holding the Crawl4AI bearer token, never the value.
   crawl4aiApiKeyEnv: string;
@@ -174,18 +174,25 @@ export function defaultConfig(home: string, env: Env = process.env): DocifyConfi
 }
 
 export const BYTES_PER_MB = 1_000_000;
+// The total crawl limit has no upper bound; this only keeps the byte count a safe integer.
+export const MAX_TOTAL_MB = Math.floor(Number.MAX_SAFE_INTEGER / BYTES_PER_MB);
+
+// Total crawl limit in bytes for a maxTotalMb setting, where 0 means no limit.
+export function totalBytesLimit(maxTotalMb: number): number {
+  return maxTotalMb === 0 ? Number.POSITIVE_INFINITY : maxTotalMb * BYTES_PER_MB;
+}
 
 // Older config.json files name the total crawl limit in bytes (maxTotalBytes). It is read as
 // whole megabytes, rounded up so a crawl that fitted before still fits. maxTotalMb wins when both are set.
 export function legacyMaxTotalMb(file: Record<string, unknown>): number | undefined {
   if ("maxTotalMb" in file || !("maxTotalBytes" in file)) return undefined;
-  return Math.ceil(numberField("maxTotalBytes", file.maxTotalBytes, 1, 1_000_000_000, true) / BYTES_PER_MB);
+  return Math.ceil(numberField("maxTotalBytes", file.maxTotalBytes, 1, MAX_TOTAL_MB * BYTES_PER_MB, true) / BYTES_PER_MB);
 }
 
 export function withConfigFile(defaults: DocifyConfig, file: Record<string, unknown>): DocifyConfig {
   const config = { ...defaults, ...(file as Partial<DocifyConfig>) };
   config.maxTotalMb = legacyMaxTotalMb(file) ?? config.maxTotalMb;
-  numberField("maxTotalMb", config.maxTotalMb, 1, 1000, true);
+  numberField("maxTotalMb", config.maxTotalMb, 0, MAX_TOTAL_MB, true);
   return config;
 }
 
@@ -419,7 +426,7 @@ export function validateConfigPatch(input: unknown): ConfigPatch {
         out.maxDepth = numberField(key, v, 0, 1000, true);
         break;
       case "maxTotalMb":
-        out.maxTotalMb = numberField(key, v, 1, 1000, true);
+        out.maxTotalMb = numberField(key, v, 0, MAX_TOTAL_MB, true);
         break;
       case "crawlProvider":
         if (v !== "builtin" && v !== "crawl4ai") throw new ConfigError("crawlProvider must be builtin or crawl4ai", key);

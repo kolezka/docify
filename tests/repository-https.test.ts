@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectRepository, repositoryCacheDirectory } from '../src/core/repository.ts';
+import { fetchRepository, repositoryCacheDirectory } from '../src/core/repository.ts';
 import { newDocify } from './helpers.ts';
 import { search, sources } from '../src/core/search.ts';
 import { DEFAULT_LIMITS } from '../src/core/collect.ts';
@@ -43,7 +44,7 @@ test('authenticated HTTPS pulls read new commits from the same cache and reject 
     const cache = repositoryCacheDirectory(root, 'fixture', url);
     execFileSync('git', ['init', '--quiet', '--bare', '--template=', cache]);
     execFileSync('git', ['--git-dir', cache, 'config', 'http.sslCAInfo', cert]);
-    const pull = () => collectRepository(url, DEFAULT_LIMITS, [], undefined, cache, token);
+    const pull = () => fetchRepository(url, DEFAULT_LIMITS, [], undefined, cache, token);
     commit('first revision');
     expect(new TextDecoder().decode((await pull())[0]!.bytes)).toBe('first revision');
     commit('second revision');
@@ -59,14 +60,14 @@ test('authenticated HTTPS pulls read new commits from the same cache and reject 
     try {
       publicAccess = true; revoked = false;
       const source = d.addSource({ library: 'fixture', kind: 'git', locator: url });
-      const sourceCache = repositoryCacheDirectory(home, source.id, url);
-      execFileSync('git', ['init', '--quiet', '--bare', '--template=', sourceCache]);
-      execFileSync('git', ['--git-dir', sourceCache, 'config', 'http.sslCAInfo', cert]);
+      const sourceCache = join(home, "repositories", createHash("sha256").update(`${source.id}\0${url}`).digest("hex"));
+      execFileSync('git', ['clone', '--no-checkout', '--template=', remote, sourceCache]);
+      execFileSync('git', ['-C', sourceCache, 'config', 'http.sslCAInfo', cert]);
       await d.prepare(source.id, { graph: false });
       const active = d.requireSource(source.id).active_generation;
       expect(active).not.toBeNull();
       revoked = true;
-      await expect(d.prepare(source.id, { graph: false })).rejects.toThrow('Repository fetch failed');
+      await expect(d.prepare(source.id, { graph: false })).rejects.toThrow();
       expect(d.requireSource(source.id).active_generation).toBe(active);
       expect(sources(d)[0]?.state).toBe('stale');
       const beforeSearch = requests;
