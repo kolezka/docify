@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigError, DEFAULT_GRAPH, describeConfig, docifyHome, loadConfig, saveConfig, validateConfigPatch } from "../src/core/config.ts";
+import { BYTES_PER_MB, ConfigError, DEFAULT_GRAPH, MAX_TOTAL_MB, describeConfig, docifyHome, loadConfig, saveConfig, validateConfigPatch } from "../src/core/config.ts";
 import { tempDir } from "./helpers.ts";
 
 test("the store defaults to ~/.config/docify, and a store left in ~/.cache/docify is used until it is moved", () => {
@@ -205,6 +205,11 @@ test("a config.json that still names the crawl limit in bytes is read as megabyt
     write({ maxTotalBytes: bytes });
     expect(loadConfig(home).maxTotalMb).toBe(mb);
   }
+  // The largest legacy value is the largest maxTotalMb, so the error names the key the file holds.
+  write({ maxTotalBytes: MAX_TOTAL_MB * BYTES_PER_MB });
+  expect(loadConfig(home).maxTotalMb).toBe(MAX_TOTAL_MB);
+  write({ maxTotalBytes: MAX_TOTAL_MB * BYTES_PER_MB + 1 });
+  expect(() => loadConfig(home)).toThrow(/^maxTotalBytes /);
   write({ maxTotalBytes: 100_000_000, maxTotalMb: 7 });
   expect(loadConfig(home).maxTotalMb).toBe(7);
   for (const bad of [{ maxTotalBytes: 0 }, { maxTotalBytes: "5" }, { maxTotalMb: -1 }, { maxTotalMb: 1.5 }]) {
