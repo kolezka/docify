@@ -650,7 +650,7 @@
         <Group title="Crawl limits" hint="Defaults for URL sources. Individual sources can override these limits.">
           {@render field(form, "maxPages", "Max pages", { number: true, min: "1", max: "100000", step: "1", width: "w-[140px]" })}
           {@render field(form, "maxDepth", "Max depth", { sub: "0 fetches only the start page", number: true, min: "0", max: "1000", step: "1", width: "w-[140px]" })}
-          {@render field(form, "maxTotalMb", "Max total size", { sub: "Total downloaded content per URL source; 0 means no limit. Larger limits use more memory", number: true, min: "0", step: "1", unit: "MB", width: "w-[140px]" })}
+          {@render field(form, "maxTotalMb", "Max total size", { sub: "Total downloaded content per URL source; 0 means no limit, so only Max pages and 5 MB per page bound the memory a crawl uses", number: true, min: "0", step: "1", unit: "MB", width: "w-[140px]" })}
         </Group>
         <Group
           title="Crawl4AI"

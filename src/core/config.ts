@@ -186,7 +186,7 @@ export function totalBytesLimit(maxTotalMb: number): number {
 // whole megabytes, rounded up so a crawl that fitted before still fits. maxTotalMb wins when both are set.
 export function legacyMaxTotalMb(file: Record<string, unknown>): number | undefined {
   if ("maxTotalMb" in file || !("maxTotalBytes" in file)) return undefined;
-  return Math.ceil(numberField("maxTotalBytes", file.maxTotalBytes, 1, Number.MAX_SAFE_INTEGER, true) / BYTES_PER_MB);
+  return Math.ceil(numberField("maxTotalBytes", file.maxTotalBytes, 1, MAX_TOTAL_MB * BYTES_PER_MB, true) / BYTES_PER_MB);
 }
 
 export function withConfigFile(defaults: DocifyConfig, file: Record<string, unknown>): DocifyConfig {

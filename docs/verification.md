@@ -380,3 +380,11 @@ Branch `feat-unlimited-crawl-size` on `b43442c`, macOS, Bun 1.4.4. `maxTotalMb` 
 - `tests/per-source-crawler.test.ts`: the same 1.2 MB crawl fails at `maxTotalMb: 1` and passes at 0. With `totalBytesLimit()` changed back to plain multiplication it fails with `crawl exceeded the 0 B total size limit`; the file was restored from a copy afterwards.
 - `bun run typecheck`: exit 0. `bun test` after merging `main` at `8749785` (crawl pause and resume): 660 pass, 1 fail in 89 files. The failure, `source progress polls preserve the document tree until the active generation changes` in `tests/document-polling.test.ts`, fails the same way (`Expected: true, Received: false`) on unchanged `b43442c`.
 - Not verified: the Settings field in a browser.
+
+## 2026-11-30: legacy byte limit and the memory note for no total limit
+
+Branch `fix/total-size-followups` on `9a7a3bb`. Follow-ups from a review of the change above.
+
+- `legacyMaxTotalMb()` accepted `maxTotalBytes` up to `Number.MAX_SAFE_INTEGER`, which rounds up to one megabyte over `MAX_TOTAL_MB`, so `loadConfig` refused the file with an error about `maxTotalMb`, a key the file did not hold. The legacy value is now capped at `MAX_TOTAL_MB * BYTES_PER_MB`. `tests/config.test.ts` reads that value as `MAX_TOTAL_MB` and expects one byte more to fail with a `maxTotalBytes` message; before the fix it failed with `Received message: "maxTotalMb must be between 0 and 9007199254"`.
+- The Settings hint, README and guide now say that with 0 a crawl is bounded only by `maxPages` and the 5 MB per-page limit, since every page stays in memory until the crawl ends.
+- The entry of 2026-11-14 above still says "1 to 1000"; it records the range at that time.
