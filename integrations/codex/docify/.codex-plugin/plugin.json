@@ -1,6 +1,6 @@
 {
   "name": "docify",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Search locally prepared documentation with cited, token-bounded excerpts. Queries run offline.",
   "license": "UNLICENSED",
   "skills": "./skills/",

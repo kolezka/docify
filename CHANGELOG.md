@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.3.0 (2026-12-01)
+
+### Features
+
+- feat: add deterministic document link edges to the graph
+- feat: index private GitHub repositories with read-only connections
+- feat: drop the 1000 MB cap on the total crawl size
+- feat: pause and continue a crawl in the web UI
+- feat: continue, restart and discard a crawl from the CLI
+- feat: pause, continue and discard a crawl over the API
+- feat: report a saved crawl in the source list
+- feat: continue crawls of rendering crawlers
+- feat: pause and continue a crawl in prepare
+- feat: record crawl responses and replay them
+- feat: store a saved crawl on disk
+- feat: pull repository source updates and log revisions (#88)
+- feat: stream source updates and page log history on demand
+- feat: edit source refresh schedules in the web UI
+- feat: schedule per-source refreshes while serving
+- feat: index public Git repositories as sources
+- feat: add user accounts, GitHub sign-in, access list and MCP keys (#63)
+- feat: more Graphify settings, including accept partial graph (#76)
+- feat: show source groups in the sidebar (#75)
+- feat: add source titles and source groups (#73)
+- feat: serve /api from Hono with a spec generated from zod schemas (#72)
+- feat: retry only the graph after a prepare fails in the graph phase
+
+### Fixes
+
+- fix: keep live sockets open when a frame is queued with backpressure
+- fix: index foreign key child columns so recovery deletes stay fast
+- fix(config): cap legacy maxTotalBytes and explain no total crawl limit
+- fix: correct the pause guide and check a saved crawl's start time
+- fix: list saved crawls in the CLI and correct the pause docs
+- fix: close the cancel confirmation when it no longer applies
+- fix: bound the Ctrl+C test and correct the resume help
+- fix: refuse a pause during a cancel or a graph-only retry
+- fix: move a saved crawl aside on import
+- fix: keep saved crawl artifacts in one order
+- fix: write only the declared fields of a saved crawl summary
+- fix: count special tokens in documents as plain text
+- fix: keep the document tree stable during source polling
+- fix: allow settings changes during web preparation
+- fix: install Git in the Docify runtime image
+- fix: expose graph-only retry without cache (#71)
+- fix: skip malformed graph records instead of failing the prepare
+- fix: collect the page text, not the page shell, for two kinds of site
+
+### Performance
+
+- perf: share bounded crawl concurrency across sources (#85)
+
+### Other
+
+- docs: require exact source id lookup in the docify skill
+- test: follow live source updates in the document tree test
+- docs: describe crawl pause and resume
+- docs: update the crawl pause plan for current main
+- docs: plan crawl pause and resume
+- docs: explain the local Docify worklog mapping (#87)
+- docs: settle what a saved crawl blocks
+- docs: design crawl pause and resume
+- build: bump claude-plugin-dsh to 0.3.0
+- chore(dsh): use claude-plugin-dsh 0.2.1
+
 ## 0.2.1 (2026-11-15)
 
 ### Features
