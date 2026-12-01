@@ -92,19 +92,23 @@ test("the active graph comes back with pages, grounding, one edge per pair and h
   const g = graphView(d, "lib@1");
   expect(g.graphStatus).toBe("ok");
   expect(g.generation).toBe(d.getSource("lib@1")!.active_generation);
-  expect(g.nodes.map((n) => n.label).sort()).toEqual(["Configure tokens", "Install the CLI", "Start the server"]);
+  // Three extracted nodes plus the document node Docify adds for guide.md.
+  expect(g.nodes.map((n) => n.label).sort()).toEqual(["Configure tokens", "Guide", "Install the CLI", "Start the server"]);
   expect(g.nodes.every((n) => n.page === "guide.md")).toBe(true);
+  expect(g.nodes.find((n) => n.label === "Guide")!.type).toBe("document");
 
-  // The chain has two links; the reversed duplicate and the group edges are not extra edges.
-  expect(g.edges).toHaveLength(2);
+  // The chain has two links and each node gets one in_document edge; the reversed duplicate and
+  // the group edges are not extra edges.
+  expect(g.edges.filter((e) => e.relation === "in_document")).toHaveLength(3);
+  expect(g.edges.filter((e) => e.relation !== "in_document")).toHaveLength(2);
   for (const e of g.edges) {
     expect(g.nodes[e.source]).toBeDefined();
     expect(g.nodes[e.target]).toBeDefined();
   }
-  expect(g.stats.edges).toBe(2);
-  expect(g.nodes.reduce((sum, n) => sum + n.degree, 0)).toBe(4);
+  expect(g.stats.edges).toBe(5);
+  expect(g.nodes.reduce((sum, n) => sum + n.degree, 0)).toBe(10);
   expect(g.groups).toEqual([{ label: "Setup steps", size: 3 }]);
-  expect(g.nodes.every((n) => n.group === 0)).toBe(true);
+  expect(g.nodes.filter((n) => n.type !== "document").every((n) => n.group === 0)).toBe(true);
 
   // Grounding points at a passage of this generation that read() resolves.
   const install = g.nodes.find((n) => n.label === "Install the CLI")!;
@@ -138,14 +142,15 @@ test("malformed records in graph.json are skipped and counted, they never fail t
   };
   const result = await d.prepare("lib@1", { graphRunner: broken });
   expect(result.status).toBe("activated");
-  // 5 edges, 1 node, 1 hyperedge member and 1 hyperedge.
-  expect(result.stats).toMatchObject({ graphNodes: 3, graphEdges: 4, graphDropped: 8, graphMissing: [] });
+  // 5 edges, 1 node, 1 hyperedge member and 1 hyperedge. The 7 edges are 2 chain links, 2 group
+  // edges and 3 in_document edges; graphNodes counts extracted nodes only.
+  expect(result.stats).toMatchObject({ graphNodes: 3, graphEdges: 7, graphDropped: 8, graphMissing: [], graphDocumentNodes: 1 });
 
   // Documents are all covered, so the graph is not partial: a retry would get the same cached records.
   const g = graphView(d, "lib@1");
   expect(g.graphStatus).toBe("ok");
-  expect(g.nodes).toHaveLength(3);
-  expect(g.edges).toHaveLength(2);
+  expect(g.nodes.filter((n) => n.type !== "document")).toHaveLength(3);
+  expect(g.edges.filter((e) => e.relation === "next")).toHaveLength(2);
   expect(g.groups).toEqual([{ label: "Setup steps", size: 3 }]);
 });
 
@@ -158,7 +163,7 @@ test("the web API serves the graph and maps an unknown source to 404", async () 
 
   const ok = await get(`/api/sources/${encodeURIComponent("lib@1")}/graph`);
   expect(ok.status).toBe(200);
-  expect((await ok.json()).nodes).toHaveLength(3);
+  expect((await ok.json()).nodes).toHaveLength(4);
   const missing = await get("/api/sources/nope%401/graph");
   expect(missing.status).toBe(404);
   expect((await missing.json()).code).toBe("source_unknown");

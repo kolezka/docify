@@ -14,7 +14,9 @@ import { readSnapshotFile, snapshotRel, writeSnapshotFile } from "./snapshot-fil
 import { embedTexts, embeddingIdentity } from "./embed.ts";
 import { crawl4aiFetcher } from "./crawl4ai.ts";
 import { browserlessFetcher } from "./browserless.ts";
-import { groundingTerms, runGraphify, type GraphRunResult } from "./graph.ts";
+import { groundingTerms, runGraphify, stagedName, type GraphRunResult } from "./graph.ts";
+import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } from "./links.ts";
+import type { DocKind } from "./normalize.ts";
 import { extractSymbols } from "./symbols.ts";
 import { LogStore } from "./logs.ts";
 import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
@@ -211,6 +213,11 @@ export function graphResumeOf(gen: Pick<GenerationRow, "status" | "stats">): Gra
 
 interface GraphDoc {
   path: string;
+  url: string | null;
+  kind: DocKind;
+  title: string | null;
+  // Raw text, where the links normalization drops (navigation, one-line MDX components) still are.
+  raw: string;
   markdown: string;
   docId: number;
   passages: { rowid: number; text: string; headingPath: string[] }[];
@@ -273,7 +280,10 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 5;
+export const PIPELINE_VERSION = 6;
+
+// Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
+export const documentNodeId = (path: string) => `docify:doc:${path}`;
 
 export function pidAlive(pid: number | null): boolean {
   if (!pid) return false;
@@ -929,7 +939,7 @@ export class Docify {
         mkdirSync(dir, { recursive: true });
         writeFileSync(join(dir, artifact.kind === "pdf" ? "page.pdf" : "screenshot.png"), artifact.bytes);
       }
-      const normalizedDocs: { path: string; markdown: string; docId: number; passages: { rowid: number; text: string; headingPath: string[] }[] }[] = [];
+      const normalizedDocs: GraphDoc[] = [];
       let passageCount = 0;
       using insertDoc = this.db.prepare(
         "INSERT INTO documents (generation_id, path, url, title, kind, raw_file, raw_sha256, normalized_file, normalized_sha256, lines_match_raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -950,7 +960,7 @@ export class Docify {
         const rawFile = writeSnapshotFile(rawPath, d.bytes, d.kind === "html");
         const normFile = writeSnapshotFile(normPath, norm.markdown, true);
         const chunks = chunk(norm.markdown, norm.anchors);
-        const entry = { path: d.path, markdown: norm.markdown, docId: 0, passages: [] as { rowid: number; text: string; headingPath: string[] }[] };
+        const entry: GraphDoc = { path: d.path, url: d.url, kind: d.kind, title: norm.title, raw: text, markdown: norm.markdown, docId: 0, passages: [] };
         this.db.transaction(() => {
           entry.docId = Number(
             insertDoc.run(genId, d.path, d.url, norm.title, d.kind, rawFile, rawSha, normFile, sha256(norm.markdown), norm.linesMatchRaw && !d.extracted ? 1 : 0).lastInsertRowid,
@@ -1045,11 +1055,15 @@ export class Docify {
     if (c.graphEnabled && graphDocs.length) {
       await c.checkpoint("graph", "semantic extraction");
       const runner = opts.graphRunner ?? runGraphify;
-      const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, markdown: d.markdown })), opts.signal, opts.force,
+      // Links are read from the raw documents, so the ones normalization drops still count.
+      const linkGraph = documentLinks(graphDocs);
+      if (linkGraph.navigation.length) this.logs.append(sourceId, `Left ${linkGraph.navigation.length} navigation targets out of the link graph (linked from most pages): ${linkGraph.navigation.slice(0, 5).join(", ")}`);
+      const resolver = new LinkResolver(graphDocs);
+      const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, markdown: rewriteLinksForGraph(d, d.markdown, resolver, stagedName) })), opts.signal, opts.force,
         (stream, text) => this.logs.append(sourceId, text, stream, /\b(error|failed|traceback)\b/i.test(text) ? "error" : /\bwarn(?:ing)?\b/i.test(text) ? "warn" : "info"));
       writeFileSync(join(snapshotDir, "graph.json"), result.graphJsonText);
       // Only documents sent to the graph can be missing from it.
-      graphStats = this.importGraph(genId, result, graphDocs);
+      graphStats = this.importGraph(genId, result, graphDocs, linkGraph);
       if (graphStats.graphDropped) this.logs.append(sourceId, `Skipped ${graphStats.graphDropped} malformed graph records (no usable id, label or relation)`, "system", "warn");
       // Partial still activates and is searchable; it never counts as unchanged, so the next prepare retries the gaps.
       graphStatus = (graphStats.graphMissing as string[]).length || result.incomplete.length ? "partial" : "ok";
@@ -1192,23 +1206,30 @@ export class Docify {
 
   // Documents of a generation with their normalized markdown and passages, as the graph phase needs them.
   private loadGraphDocs(genId: number, snapshotDir: string): GraphDoc[] {
-    const docs = this.db.query<{ id: number; path: string; normalized_file: string; normalized_sha256: string }, [number]>(
-      "SELECT id, path, normalized_file, normalized_sha256 FROM documents WHERE generation_id = ? ORDER BY id",
+    const docs = this.db.query<{ id: number; path: string; url: string | null; kind: DocKind; title: string | null; raw_file: string; raw_sha256: string; normalized_file: string; normalized_sha256: string }, [number]>(
+      "SELECT id, path, url, kind, title, raw_file, raw_sha256, normalized_file, normalized_sha256 FROM documents WHERE generation_id = ? ORDER BY id",
     ).all(genId);
     const gen = this.getGeneration(genId)!;
     using passages = this.db.prepare<{ rowid: number; text: string; heading_path: string }, [number]>("SELECT rowid, text, heading_path FROM passages WHERE document_id = ? ORDER BY ord");
-    return docs.map((d) => {
-      const rel = gen.snapshot_dir ? snapshotRel(gen.snapshot_dir, d.normalized_file) : null;
+    const load = (path: string, file: string, sha: string) => {
+      const rel = gen.snapshot_dir ? snapshotRel(gen.snapshot_dir, file) : null;
       let content: Uint8Array | null = null;
       try {
-        content = rel ? readSnapshotFile(join(snapshotDir, rel), d.normalized_sha256) : null;
+        content = rel ? readSnapshotFile(join(snapshotDir, rel), sha) : null;
       } catch {
         content = null;
       }
-      if (!content) throw new DocifyError("snapshot_missing", `the saved snapshot of ${d.path} is missing or changed; run a full prepare`);
+      if (!content) throw new DocifyError("snapshot_missing", `the saved snapshot of ${path} is missing or changed; run a full prepare`);
+      return new TextDecoder().decode(content);
+    };
+    return docs.map((d) => {
       return {
         path: d.path,
-        markdown: new TextDecoder().decode(content),
+        url: d.url,
+        kind: d.kind,
+        title: d.title,
+        raw: load(d.path, d.raw_file, d.raw_sha256),
+        markdown: load(d.path, d.normalized_file, d.normalized_sha256),
         docId: d.id,
         passages: passages.all(d.id).map((p) => ({ rowid: p.rowid, text: p.text, headingPath: JSON.parse(p.heading_path) as string[] })),
       };
@@ -1304,7 +1325,7 @@ export class Docify {
     return await crawl(locator, limits, recorder.wrap(opts.fetcher ?? fetch), { pool: this.crawlPool, signal: opts.signal, onAcceptedPage: () => recorder.accepted(), log, ignore });
   }
 
-  private importGraph(genId: number, result: GraphRunResult, docs: { path: string; docId: number; passages: { rowid: number; text: string; headingPath: string[] }[] }[]) {
+  private importGraph(genId: number, result: GraphRunResult, docs: GraphDoc[], linkGraph: LinkGraph) {
     const byPath = new Map(docs.map((d) => [d.path, d]));
     using insertNode = this.db.prepare(
       "INSERT OR IGNORE INTO graph_nodes (generation_id, node_id, label, norm_label, node_type, document_id) VALUES (?, ?, ?, ?, ?, ?)",
@@ -1319,6 +1340,8 @@ export class Docify {
     let dropped = 0;
     const text = (v: unknown): v is string => typeof v === "string" && v !== "";
     const covered = new Set<string>();
+    const nodeDocs = new Map<string, string>();
+    let linkEdges = 0;
     this.db.transaction(() => {
       for (const n of result.graph.nodes) {
         if (!n || !text(n.id) || !text(n.label)) {
@@ -1328,7 +1351,10 @@ export class Docify {
         nodes++;
         const path = text(n.source_file) ? result.fileToPath.get(n.source_file.split("/").pop()!) : undefined;
         const doc = path ? byPath.get(path) : undefined;
-        if (doc) covered.add(doc.path);
+        if (doc) {
+          covered.add(doc.path);
+          nodeDocs.set(n.id, doc.path);
+        }
         insertNode.run(genId, n.id, n.label, (text(n.norm_label) ? n.norm_label : n.label).toLowerCase(), text(n.file_type) ? n.file_type : null, doc?.docId ?? null);
         const pool = doc ? doc.passages : docs.flatMap((d) => d.passages);
         const terms = groundingTerms(n.label);
@@ -1370,12 +1396,30 @@ export class Docify {
           edges++;
         }
       }
+      // One node per document, grounded in its first passage. Links between documents and the
+      // document each extracted node came from are edges Docify knows without asking the model.
+      for (const d of docs) {
+        insertNode.run(genId, documentNodeId(d.path), d.title || d.path, (d.title || d.path).toLowerCase(), "document", d.docId);
+        if (d.passages[0]) insertGround.run(genId, documentNodeId(d.path), d.passages[0].rowid);
+      }
+      for (const [nodeId, path] of nodeDocs) {
+        insertEdge.run(genId, nodeId, documentNodeId(path), "in_document", "EXTRACTED");
+        edges++;
+      }
+      for (const l of linkGraph.links) {
+        insertEdge.run(genId, documentNodeId(l.from), documentNodeId(l.to), "links_to", "EXTRACTED");
+        edges++;
+        linkEdges++;
+      }
     })();
     return {
       graphNodes: nodes,
       groundedNodes: grounded,
       graphEdges: edges,
       graphDropped: dropped,
+      graphDocumentNodes: docs.length,
+      graphLinkEdges: linkEdges,
+      graphNavigation: linkGraph.navigation,
       graphMs: result.durationMs,
       graphTokensIn: result.tokensIn,
       graphTokensOut: result.tokensOut,

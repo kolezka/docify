@@ -171,7 +171,8 @@ test("graph-ignored documents stay searchable, get no graph nodes and do not mak
   try {
     const id = d.addSource({ library: "lib", version: "1", kind: "local", locator: localDocs(), graphIgnore: ["^changelog", "^CHANGELOG"] }).id;
     const active = () => d.getGeneration(d.getSource(id)!.active_generation!)!;
-    const nodeLabels = () => d.db.query<{ label: string }, [number]>("SELECT label FROM graph_nodes WHERE generation_id = ? ORDER BY label").all(active().id).map((row) => row.label);
+    // Extracted nodes only; document nodes are checked through graphIgnore separately.
+    const nodeLabels = () => d.db.query<{ label: string }, [number]>("SELECT label FROM graph_nodes WHERE generation_id = ? AND node_type IS NOT 'document' ORDER BY label").all(active().id).map((row) => row.label);
 
     const first = await d.prepare(id, { graphRunner });
     expect(first.status).toBe("activated");
