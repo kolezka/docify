@@ -13,10 +13,10 @@ afterEach(() => {
 });
 
 test("links normalization drops are still read from the raw HTML and MDX", () => {
-  const html = `<html><body><nav><a href="/docs/a">A</a></nav><main><p>See <a href="../b/">B</a>.</p></main><footer><a href="/docs/e">E</a></footer></body></html>`;
-  // The premise of this module: normalization keeps none of the nav or footer links.
-  expect(normalize(html, "html").markdown).not.toContain("/docs/a");
-  expect(extractHrefs(html, "html")).toEqual(["/docs/a", "../b/", "/docs/e"]);
+  const html = `<html><body><main><p>See <a href="../b/">B</a>.</p></main><p>Also <a href="/docs/e">E</a>.</p></body></html>`;
+  // Normalization keeps only <main>, so a content link outside it is gone from the Markdown.
+  expect(normalize(html, "html").markdown).not.toContain("/docs/e");
+  expect(extractHrefs(html, "html")).toEqual(["../b/", "/docs/e"]);
 
   const mdx = '# T\n<Card href="/docs/z" title="Z" />\nSee [B](./b.md) and [ref][r].\n\n```md\n[example](./nope.md)\n```\n\n[r]: ./c.md\n';
   expect(normalize(mdx, "mdx").markdown).not.toContain("/docs/z");
@@ -55,6 +55,51 @@ test("a target linked from most pages is navigation, not a link worth an edge", 
   const g = documentLinks(docs);
   expect(g.navigation).toEqual(["a.md"]);
   expect(g.links).toEqual([{ from: "b.md", to: "c.md" }]);
+});
+
+test("a malformed percent escape in an href or a document URL leaves no edge and throws nothing", () => {
+  const docs = [
+    { path: "a.md", url: "https://x.dev/docs/a.md", kind: "markdown" as const, raw: "Growth of [100%](./100%.md) and [b](./b.md).\n" },
+    { path: "b.md", url: "https://x.dev/docs/b.md", kind: "markdown" as const, raw: "" },
+    { path: "c%zz", url: "https://x.dev/docs/a%zz", kind: "markdown" as const, raw: "" },
+  ];
+  expect(documentLinks(docs).links).toEqual([{ from: "a.md", to: "b.md" }]);
+  const r = new LinkResolver(docs);
+  expect(r.resolve(docs[1]!, "./100%.md")).toBeNull();
+  expect(rewriteLinksForGraph(docs[0]!, docs[0]!.raw, r, (p) => `S_${p}`)).toBe("Growth of [100%](./100%.md) and [b](S_b.md).\n");
+});
+
+test("HTML links inside nav, aside, header and footer are page chrome, not links", () => {
+  const html =
+    `<html><body><header><a href="/docs/h">H</a></header><nav class="side"><a href="/docs/n">N</a></nav>` +
+    `<main><p>See <a href="/docs/m">M</a>.</p><aside><a href="/docs/s">S</a></aside></main>` +
+    `<FOOTER><a href="/docs/f">F</a></FOOTER><p><a href="/docs/t">T</a></p></body></html>`;
+  expect(extractHrefs(html, "html")).toEqual(["/docs/m", "/docs/t"]);
+  // A section sidebar repeated on every page of the section joins no pages.
+  const docs = Array.from({ length: 10 }, (_, i) => ({
+    path: `s/p${i}.html`,
+    url: `https://x.dev/docs/s/p${i}.html`,
+    kind: "html" as const,
+    raw: `<body><nav>${Array.from({ length: 10 }, (_, j) => `<a href="/docs/s/p${j}.html">p</a>`).join("")}</nav><main>${i === 0 ? '<a href="p1.html">next</a>' : "x"}</main></body>`,
+  }));
+  expect(documentLinks(docs).links).toEqual([{ from: "s/p0.html", to: "s/p1.html" }]);
+});
+
+test("link extraction stays linear on hostile input", () => {
+  const cases: [string, string, "markdown" | "html"][] = [
+    ["blank lines", "   \n".repeat(100_000), "markdown"],
+    ["open brackets", "[".repeat(200_000), "markdown"],
+    ["unclosed fences", "```\n".repeat(1) + "x\n".repeat(100_000), "markdown"],
+    ["unclosed script", "<script ".repeat(40_000), "html"],
+    ["unclosed nav", "<nav ".repeat(40_000), "html"],
+  ];
+  const r = new LinkResolver([{ path: "a.md", url: null }]);
+  for (const [name, raw, kind] of cases) {
+    const t = performance.now();
+    extractHrefs(raw, kind);
+    if (kind === "markdown") rewriteLinksForGraph({ path: "a.md", url: null }, raw, r, (p) => p);
+    expect({ name, slow: performance.now() - t > 500 }).toEqual({ name, slow: false });
+  }
 });
 
 test("Markdown links to snapshot documents point at staged names for the graph model", () => {
@@ -115,6 +160,12 @@ test("a graph-only retry rebuilds the link edges from the saved raw snapshot", a
   const d = setup(FILES);
   await d.prepare("lib@1", { graphRunner: async () => Promise.reject(new Error("provider down")) }).catch(() => {});
   const r = await d.prepare("lib@1", { graphOnly: true, graphRunner: fakeGraph });
+  expect(r.stats).toMatchObject({ graphLinkEdges: 1 });
+});
+
+test("prepare finishes with a malformed percent escape in a link", async () => {
+  const d = setup({ "a.md": "# Alpha\n\nGrowth [100%](./100%.md), see [Beta](./b.md).\n\n## Otter\n\nx\n", "b.md": "# Beta\n\n## Beaver\n\ny\n" });
+  const r = await d.prepare("lib@1", { graphRunner: fakeGraph });
   expect(r.stats).toMatchObject({ graphLinkEdges: 1 });
 });
 

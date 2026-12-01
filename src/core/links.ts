@@ -1,8 +1,8 @@
 import type { DocKind } from "./normalize.ts";
 
 // Links between documents of one snapshot, read from the raw bytes. Normalization keeps only the
-// main content (no <nav>, no one-line MDX components), and Graphify sees staged file names, so
-// without this the graph has no edge for a link at all.
+// main content and drops one-line MDX components, and Graphify sees staged file names, so without
+// this the graph has no edge for a link at all. Page chrome (nav, header, footer) stays out.
 
 export interface LinkDoc {
   path: string;
@@ -25,28 +25,81 @@ function baseOf(doc: Pick<LinkDoc, "path" | "url">): URL {
 // One key for every spelling of a document route: "guide", "guide/", "guide.md", "guide.html",
 // "guide/index.html" and "guide/README.md" all name the same page.
 function routeKey(u: URL): string {
-  let path = decodeURIComponent(u.pathname)
-    .replace(/\.(md|mdx|markdown|html?)$/i, "")
-    .replace(/\/(index|readme)$/i, "/");
+  let path = u.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A stray "%" ("100%.md") is no escape; the encoded spelling is still a usable key.
+  }
+  path = path.replace(/\.(md|mdx|markdown|html?)$/i, "").replace(/\/(index|readme)$/i, "/");
   if (path.length > 1) path = path.replace(/\/+$/, "");
   return `${u.protocol}//${u.host}${path}`;
 }
 
+// The lines of a Markdown document outside fenced code, with their indexes. A line scan, because
+// a fence regex over the whole text backtracks quadratically on crafted input. An unclosed fence
+// runs to the end, as in CommonMark.
+function proseLines(lines: string[]): boolean[] {
+  const prose: boolean[] = [];
+  let fence: string | null = null;
+  for (const line of lines) {
+    const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      prose.push(false);
+      if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length && line.slice(m[0].length).trim() === "") fence = null;
+    } else if (m && !(m[1]![0] === "`" && line.slice(m[0].length).includes("`"))) {
+      prose.push(false);
+      fence = m[1]!;
+    } else prose.push(true);
+  }
+  return prose;
+}
+
+// Elements that hold page chrome (site and section navigation, breadcrumbs, footers) or no
+// content. Their links would join every page of a section to every other page.
+const CHROME = /<(script|style|nav|aside|header|footer)(?=[\s>/])/gi;
+
+function stripChrome(html: string): string {
+  let out = "";
+  let at = 0;
+  CHROME.lastIndex = 0;
+  for (let m = CHROME.exec(html); m; m = CHROME.exec(html)) {
+    out += html.slice(at, m.index);
+    const close = new RegExp(`</${m[1]}\\s*>`, "gi");
+    close.lastIndex = m.index + m[0].length;
+    const end = close.exec(html);
+    if (!end) return out;
+    at = end.index + end[0].length;
+    CHROME.lastIndex = at;
+  }
+  return out + html.slice(at);
+}
+
+// Link text stops at "[" and the destination at "(", so a scan from one "[" never runs past the
+// next one: linear on any input.
+const INLINE_LINK = /(?<!!)\[[^[\]\n]*\]\([ \t]*(?:<([^<>\n]+)>|([^\s()]+))(?:[ \t]+"[^"\n]*")?[ \t]*\)/g;
+const REF_DEF = /^ {0,3}\[[^[\]\n]+\]:[ \t]*<?([^\s<>]+)>?/;
+const ATTR = /\b(?:href|to)[ \t]*=[ \t]*["']([^"'\s]+)["']/gi;
+
 export function extractHrefs(raw: string, kind: DocKind): string[] {
   if (kind === "code") return [];
   const out: string[] = [];
-  const attr = /\b(?:href|to)\s*=\s*["']([^"'\s]+)["']/gi;
   if (kind === "html") {
-    const html = raw.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
-    for (const m of html.matchAll(attr)) out.push(m[1]!);
+    for (const m of stripChrome(raw).matchAll(ATTR)) out.push(m[1]!);
     return out;
   }
   // Fenced code shows example links, not links of this document.
-  const text = raw.replace(/^\s*(```+|~~~+)[^\n]*\n[\s\S]*?^\s*\1\s*$/gm, "");
-  for (const m of text.matchAll(/(?<!!)\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+"[^"\n]*")?\s*\)/g)) out.push(m[1] ?? m[2]!);
-  for (const m of text.matchAll(/^\s{0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)>?/gm)) out.push(m[1]!);
-  // MDX components and inline HTML: <Card href="..."/>, <Link to="..."/>, <a href="...">.
-  for (const m of text.matchAll(attr)) out.push(m[1]!);
+  const lines = raw.split("\n");
+  const prose = proseLines(lines);
+  for (let i = 0; i < lines.length; i++) {
+    if (!prose[i]) continue;
+    const line = lines[i]!;
+    for (const m of line.matchAll(INLINE_LINK)) out.push(m[1] ?? m[2]!);
+    const def = REF_DEF.exec(line);
+    if (def) out.push(def[1]!);
+    // MDX components and inline HTML: <Card href="..."/>, <Link to="..."/>, <a href="...">.
+    for (const m of line.matchAll(ATTR)) out.push(m[1]!);
+  }
   return out;
 }
 
@@ -103,8 +156,14 @@ export function documentLinks(docs: LinkDoc[]): LinkGraph {
 // Points Markdown links that resolve to a document at that document's staged file name, so the
 // graph model can relate the two files it was given.
 export function rewriteLinksForGraph(doc: Pick<LinkDoc, "path" | "url">, markdown: string, resolver: LinkResolver, staged: (path: string) => string): string {
-  return markdown.replace(/(?<!!)(\[[^\]\n]*\]\()(\s*)(?:<([^>\n]+)>|([^\s)]+))/g, (all, open: string, space: string, angled?: string, plain?: string) => {
-    const to = resolver.resolve(doc, (angled ?? plain)!);
-    return to && to !== doc.path ? `${open}${space}${staged(to)}` : all;
-  });
+  const lines = markdown.split("\n");
+  const prose = proseLines(lines);
+  for (let i = 0; i < lines.length; i++) {
+    if (!prose[i]) continue;
+    lines[i] = lines[i]!.replace(/(?<!!)(\[[^[\]\n]*\]\()([ \t]*)(?:<([^<>\n]+)>|([^\s()]+))/g, (all, open: string, space: string, angled?: string, plain?: string) => {
+      const to = resolver.resolve(doc, (angled ?? plain)!);
+      return to && to !== doc.path ? `${open}${space}${staged(to)}` : all;
+    });
+  }
+  return lines.join("\n");
 }
