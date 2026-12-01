@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { basename } from "node:path";
 import { parseAdmins } from "../src/core/accounts.ts";
+import { liveServer, type LivePeer } from "../src/web/live-server.ts";
 import { startServer } from "../src/web/server.ts";
 import { newDocify, tempDir } from "./helpers.ts";
 
@@ -59,6 +60,30 @@ test("live sends an authoritative snapshot, external source diffs, then logs aft
       expect(await resumed.next()).toMatchObject({ entries: [{ seq: cursor + 2, text: "after restart" }] });
     } finally { await restarted.stop(true); }
   } finally { await server.stop(true); writer.close(); d.close(); }
+});
+
+// Over a real network a snapshot bigger than one socket write is queued: Bun's send() returns -1
+// (backpressure), 0 only when it dropped the frame. Treating -1 as a drop closed every remote
+// connection right after its snapshot, and the page reconnected in a loop.
+test("live keeps a connection whose frame is queued with backpressure, closes one whose frame was dropped", () => {
+  const d = newDocify(tempDir());
+  try {
+    const live = liveServer(d, () => "admin");
+    const socket = (status: number) => {
+      const ws = { data: { session: null, opened: Date.now(), windowStart: Date.now(), updates: 0 } as LivePeer,
+        sent: [] as string[], closed: null as number | null,
+        send(payload: string) { this.sent.push(payload); return status; },
+        close(code: number) { this.closed = code; } };
+      live.websocket.open!(ws as never);
+      live.websocket.message!(ws as never, JSON.stringify({ type: "subscribe", token: "", sources: true, logsAfter: null }));
+      return ws;
+    };
+    const queued = socket(-1);
+    expect(queued.sent).toHaveLength(1);
+    expect(queued.closed).toBeNull();
+    expect(socket(0).closed).toBe(1013);
+    live.stop();
+  } finally { d.close(); }
 });
 
 test("live rejects a wrong token without sending data", async () => {

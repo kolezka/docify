@@ -33,7 +33,8 @@ export function liveServer(docify: Docify, authorize: (session: string | null, t
   function send(ws: Socket, frame: unknown) {
     const payload = JSON.stringify(frame);
     if (Buffer.byteLength(payload) > MAX_BYTES) { close(ws, 1009, "Live update too large; reload using HTTP"); return false; }
-    if (ws.send(payload) <= 0) { close(ws, 1013, "Live client fell behind; reconnect"); return false; }
+    // -1 means queued behind earlier bytes (any frame over one socket write on a real network); only 0 is a drop.
+    if (ws.send(payload) === 0) { close(ws, 1013, "Live client fell behind; reconnect"); return false; }
     return true;
   }
   function refresh(sockets: Iterable<Socket>) {
