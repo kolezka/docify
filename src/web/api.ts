@@ -10,6 +10,7 @@ import { Docify, DocifyError, effectiveGeneration, validateGroups, validateIgnor
 import { ConfigError, describeConfig } from "../core/config.ts";
 import { discoverSources, open, outline, read, scope, search, searchMany, sources, renderScope, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { graphView } from "../core/graph-view.ts";
+import { grepHosted } from "../core/grep-hosted.ts";
 import { summarizeSource } from "../core/summary.ts";
 import { exportStore, importStore } from "../core/backup.ts";
 import { compressSnapshots } from "../core/compress-snapshots.ts";
@@ -26,6 +27,10 @@ import { launchPrepare } from "./prepare-worker.ts";
 const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500 };
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
+
+const withPublicCitation = <T extends { citation: unknown }>(item: T) => ({
+  ...item, citation: item.citation === null ? null : s.Citation.parse(item.citation),
+});
 
 export type Access = "admin" | "member" | "open";
 export const memberView = (list: SourceInfo[]): SourceInfo[] => list.map((source) => ({
@@ -766,6 +771,20 @@ export function createApi(deps: ApiDeps) {
   // ---- Query ----
   member(
     {
+      method: "post", path: "/api/grep", tags: ["Query"], summary: "Find literal text in prepared files",
+      description: "Read-only snapshot scan in an explicit source, group or library. A partial result is not an exhaustive miss.",
+      request: { body: s.jsonBody(s.GrepBody) }, responses: { 200: s.json(s.GrepResult, "Matching normalized lines and coverage"), ...s.errors(400, 409, 415, 503) },
+    },
+    async c => {
+      try { return json(await grepHosted(docify, { ...valid(c, "json", s.GrepBody), project })); }
+      catch (err) {
+        if (err instanceof DocifyError && ["unavailable", "grep_timeout", "busy"].includes(err.code)) return json({ code: err.code, error: err.message }, 503);
+        throw err;
+      }
+    },
+  );
+  member(
+    {
       method: "post",
       path: "/api/search",
       tags: ["Query"],
@@ -793,11 +812,11 @@ export function createApi(deps: ApiDeps) {
       if (b.queries) {
         const result = await searchMany(docify, { ...common, queries: b.queries });
         result.queries.forEach(note);
-        return json(result);
+        return json({ ...result, hits: result.hits.map(withPublicCitation) });
       }
       const result = await search(docify, { ...common, query: b.query! });
       note(result);
-      return json(result);
+      return json({ ...result, hits: result.hits.map(withPublicCitation) });
     },
   );
   member(
@@ -824,13 +843,14 @@ export function createApi(deps: ApiDeps) {
       path: "/api/sources/{id}/outline",
       tags: ["Query"],
       summary: "Outline a source",
-      description: "Documents with their section headings and the passage id of each section.",
+      description: "Documents with section headings and passage ids (default), or a paginated path inventory including documents without passages.",
       request: { params: s.SourceIdParam, query: s.OutlineQuery },
       responses: { 200: s.json(s.OutlineResult, "Outline"), ...s.errors(400) },
     },
     (c) => {
       const q = valid(c, "query", s.OutlineQuery);
-      return json(outline(docify, { source: sourceId(c), path: q.path, maxTokens: q.maxTokens }));
+      const pathGlobs = typeof q.pathGlobs === "string" ? [q.pathGlobs] : q.pathGlobs;
+      return json(outline(docify, { source: sourceId(c), path: q.path, pathGlobs, detail: q.detail, cursor: q.cursor, maxTokens: q.maxTokens }));
     },
   );
   member(
@@ -845,7 +865,8 @@ export function createApi(deps: ApiDeps) {
     },
     (c) => {
       const q = valid(c, "query", s.OpenQuery);
-      return json(open(docify, { source: sourceId(c), path: q.path, heading: q.heading, maxTokens: q.maxTokens }));
+      const result = open(docify, { source: sourceId(c), ...q });
+      return json({ ...result, passages: result.passages.map(withPublicCitation) });
     },
   );
   member(
@@ -858,7 +879,7 @@ export function createApi(deps: ApiDeps) {
       request: { params: s.PassageIdParam, query: s.ReadQuery },
       responses: { 200: s.json(s.ReadResult, "Passage"), ...s.errors(400) },
     },
-    (c) => json(read(docify, valid(c, "param", s.PassageIdParam).id, valid(c, "query", s.ReadQuery).maxTokens)),
+    (c) => json(withPublicCitation(read(docify, valid(c, "param", s.PassageIdParam).id, valid(c, "query", s.ReadQuery).maxTokens))),
   );
   member(
     {

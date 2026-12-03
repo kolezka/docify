@@ -5,7 +5,10 @@ import { countTokens, TOKENIZER } from "./tokens.ts";
 import { extractSymbols, methodToken, squash } from "./symbols.ts";
 import { headingLines } from "./chunk.ts";
 import { getSourceSummary, type SourceSummary } from "./summary.ts";
-import { readSnapshotFile } from "./snapshot-file.ts";
+import { matchesPath, validatePathGlobs } from "./path-filter.ts";
+import { inventoryCursor, pathInventory } from "./path-inventory.ts";
+import { readNormalizedSnapshot, readSnapshotFile, snapshotRel } from "./snapshot-file.ts";
+import { sha256 } from "./hash.ts";
 import { isAbsolute, join, relative } from "node:path";
 
 export type Mode = "lexical" | "vector" | "graph" | "combined";
@@ -172,7 +175,8 @@ interface Scope {
 }
 
 // Read-only; callers run it inside the same transaction as the ranking reads.
-export function resolveScope(docify: Docify, input: ScopeInput | SearchInput): Scope {
+export type ScopeReader = Pick<Docify, "config" | "listSourceRows" | "generations" | "getGeneration">;
+export function resolveScope(docify: ScopeReader, input: ScopeInput | SearchInput): Scope {
   const all = docify.listSourceRows();
   const warnings: string[] = [];
   let candidates = all;
@@ -271,7 +275,7 @@ export function resolveScope(docify: Docify, input: ScopeInput | SearchInput): S
 }
 
 // The newest generation of a source as readers report it, with interrupted ones read as failed.
-function latestGeneration(docify: Docify, source: SourceRow): GenerationRow | null {
+function latestGeneration(docify: ScopeReader, source: SourceRow): GenerationRow | null {
   const latest = docify.generations(source.id)[0];
   return latest ? effectiveGeneration(latest, source) : null;
 }
@@ -942,7 +946,7 @@ export function read(docify: Docify, id: string, maxTokens = 3000): ReadResult {
       else after.push(n.text);
     }
   }
-  const parts = [HEADER, `status: ${status}`, ...(note ? [`note: ${note}`] : []), citationLine(citation, id), `preserved source: ${citation.rawFile}`];
+  const parts = [HEADER, `status: ${status}`, ...(note ? [`note: ${note}`] : []), citationLine(citation, id)];
   if (before.length) parts.push("", "--- preceding context ---", ...before);
   const nonce = newNonce();
   parts.splice(1, 0, `The passage is between "${frameOpen(nonce)}" and "${frameClose(nonce)}"; context sections are also document text.`);
@@ -954,7 +958,10 @@ export function read(docify: Docify, id: string, maxTokens = 3000): ReadResult {
 
 export interface OutlineInput {
   source: string;
-  path?: string; // document path prefix
+  path?: string; // literal document path prefix
+  pathGlobs?: string[];
+  detail?: "sections" | "paths";
+  cursor?: string; // path inventory only; repeat source and filters
   maxTokens?: number;
 }
 
@@ -970,7 +977,9 @@ export interface OutlineDocument {
 }
 
 export interface OutlineResult {
-  status: "ok" | "no_match" | "not_indexed" | "source_unknown";
+  status: "ok" | "no_match" | "not_indexed" | "source_unknown" | "generation_changed";
+  detail?: "paths";
+  cursor?: string | null;
   source: string;
   generation: number | null;
   documents: OutlineDocument[]; // what the text shows, after the budget cut
@@ -995,6 +1004,11 @@ export function outline(docify: Docify, input: OutlineInput): OutlineResult {
 }
 
 function outlineSnapshot(docify: Docify, input: OutlineInput): OutlineResult {
+  if (input.detail !== undefined && input.detail !== "paths" && input.detail !== "sections") throw new DocifyError("invalid_input", "detail must be paths or sections", "detail");
+  validatePathGlobs(input.pathGlobs);
+  if (input.cursor !== undefined && input.detail !== "paths") throw new DocifyError("invalid_input", "cursor requires detail: paths", "cursor");
+  const cursor = inventoryCursor(input);
+  if (input.maxTokens !== undefined && !Number.isSafeInteger(input.maxTokens)) throw new DocifyError("invalid_input", "maxTokens must be a whole number", "maxTokens");
   const maxTokens = Math.max(200, Math.min(input.maxTokens ?? 2000, 20000));
   const nonce = newNonce();
   const base = { source: input.source, generation: null as number | null, documents: [] as OutlineDocument[], omittedDocuments: 0, omittedSections: 0 };
@@ -1002,13 +1016,18 @@ function outlineSnapshot(docify: Docify, input: OutlineInput): OutlineResult {
     const text = `${HEADER}\nstatus: ${status}\n${message}`;
     const tokens = countTokens(text);
     if (tokens > maxTokens) throw overBudget(tokens, maxTokens);
-    return { ...base, status, tokens, text };
+    return { ...base, ...(input.detail === "paths" ? { detail: "paths" as const, cursor: null } : {}), status, tokens, text };
   };
   const src = docify.getSource(input.source);
   if (!src) return plain("source_unknown", `No source with id ${clip(input.source, ECHO_TOKENS)}. Call docs_sources for the registered ids.`);
   const srcId = clip(src.id, ECHO_TOKENS);
   const gen = src.active_generation ? docify.getGeneration(src.active_generation) : null;
   if (!gen || gen.status !== "active") return plain("not_indexed", `Source ${srcId} has no prepared generation. Run docify prepare ${srcId}.`);
+
+  if (cursor && cursor.generation !== gen.id) return { ...plain("generation_changed", "The active generation changed. Restart the path inventory without a cursor."), generation: gen.id };
+  const latest = latestGeneration(docify, src);
+  const warning = latest?.status === "failed" ? `the last refresh failed; generation ${gen.id} is served and may be outdated` : undefined;
+  if (input.detail === "paths") return pathInventory(docify, input, gen.id, cursor?.offset ?? 0, maxTokens, nonce, warning);
 
   const prefix = input.path ?? "";
   const rows = docify.db
@@ -1023,6 +1042,7 @@ function outlineSnapshot(docify: Docify, input: OutlineInput): OutlineResult {
   const docs: (OutlineDocument & { key: number })[] = [];
   let lastHeading = "";
   for (const r of rows) {
+    if (!matchesPath(r.path, undefined, input.pathGlobs)) continue;
     let doc = docs[docs.length - 1];
     if (!doc || doc.key !== r.document_id) {
       doc = { key: r.document_id, path: r.path, url: r.url, sections: [] };
@@ -1034,9 +1054,7 @@ function outlineSnapshot(docify: Docify, input: OutlineInput): OutlineResult {
     doc.sections.push({ id: r.id, headingPath: JSON.parse(r.heading_path) });
   }
 
-  const warnings: string[] = [];
-  const latest = latestGeneration(docify, src);
-  if (latest?.status === "failed") warnings.push(`the last refresh failed; generation ${gen.id} is served and may be outdated`);
+  const warnings = warning ? [warning] : [];
   const totalSections = docs.reduce((n, d) => n + d.sections.length, 0);
   const libVersion = `${src.library}@${src.version ?? "unknown"}`;
   const summary = `source: ${srcId}${src.id === libVersion ? "" : ` (${clip(libVersion, ECHO_TOKENS)})`} | generation ${gen.id} | ${docs.length} documents, ${totalSections} sections${prefix ? ` under path ${clip(prefix, ECHO_TOKENS)}` : ""}`;
@@ -1119,13 +1137,18 @@ function outlineSnapshot(docify: Docify, input: OutlineInput): OutlineResult {
 const OPEN_MATCHES = 3;
 const OPEN_LIST_ITEMS = 10;
 
-export type OpenStatus = "ok" | "not_found" | "not_indexed" | "source_unknown";
+export type OpenStatus = "ok" | "not_found" | "not_indexed" | "source_unknown" | "out_of_range" | "generation_changed" | "snapshot_unavailable";
 
 export interface OpenInput {
   source: string;
   path: string; // document path or page URL as shown in citations
   heading?: string;
   maxTokens?: number;
+  // Line mode: exact normalized text, 1-based inclusive lines. A cursor continues an earlier line read.
+  startLine?: number;
+  endLine?: number;
+  expectedRevision?: string; // opaque; generation_changed when the document was prepared again
+  cursor?: string; // opaque; excludes startLine, endLine and heading
 }
 
 export interface OpenResult {
@@ -1142,6 +1165,13 @@ export interface OpenResult {
   continueFrom: string | null; // first passage not returned in full
   otherMatches: { id: string; headingPath: string[] }[];
   suggestions: string[]; // close paths, or headings of the document
+  // Line mode only.
+  revision?: string; // opaque id of this document in this generation
+  cursor?: string | null; // continues the requested range; null when it was returned in full
+  content?: string; // exact normalized text, line terminators included
+  startLine?: number; // first line returned (1-based)
+  endLine?: number; // last line returned or started; 0 for an empty document
+  totalLines?: number;
 }
 
 const normHeading = (s: string) => s.replace(/`/g, "").trim().toLowerCase();
@@ -1199,6 +1229,211 @@ function normalizedLines(docify: Docify, sourceId: string, gen: GenerationRow, f
   }
 }
 
+// Line mode. A revision names one document of one generation; a cursor also names the position
+// to continue from (line, code point inside that line) and the end of the requested range.
+// Both carry the generation in the clear, so a refresh is detected before the document is looked up,
+// and a check over source, document, generation and normalized hash, so an edited token, or one from
+// another document, is rejected instead of silently reading the wrong place.
+interface LineDoc {
+  source: string;
+  docId: number;
+  generation: number;
+  sha: string;
+}
+const lineMac = (d: LineDoc, ...rest: (string | number)[]) => sha256([d.source, d.docId, d.generation, d.sha, ...rest].join("\0")).slice(0, 20);
+export const documentRevision = (d: LineDoc) => `r1.${d.generation}.${lineMac(d, "revision")}`;
+const cursorOf = (d: LineDoc, line: number, offset: number, end: number) => `c1.${d.generation}.${line}.${offset}.${end}.${lineMac(d, "cursor", line, offset, end)}`;
+const parseRevision = (s: string) => {
+  const m = /^r1\.(\d{1,15})\.([0-9a-f]{20})$/.exec(s);
+  return m ? { generation: Number(m[1]), mac: m[2]! } : null;
+};
+const parseCursor = (s: string) => {
+  const m = /^c1\.(\d{1,15})\.(\d{1,15})\.(\d{1,15})\.(\d{1,15})\.([0-9a-f]{20})$/.exec(s);
+  return m ? { generation: Number(m[1]), line: Number(m[2]), offset: Number(m[3]), end: Number(m[4]), mac: m[5]! } : null;
+};
+
+// Count all lines for the response but retain offsets for at most one page. A document
+// consisting mostly of newlines must not allocate a separate string for each of them.
+function lineWindow(text: string, first: number, offset: number, end: number, maxTokens: number) {
+  let total = 0, start = 0, firstEnd = 0;
+  const ends: number[] = [];
+  for (let pos = 0; pos < text.length;) {
+    const nl = text.indexOf("\n", pos);
+    const next = nl < 0 ? text.length : nl + 1;
+    total++;
+    if (total === first) { start = pos + offset; firstEnd = next; }
+    if (total >= first && total <= end && next - start <= maxTokens * 8 && ends.length < maxTokens) ends.push(next);
+    pos = next;
+  }
+  return { total, start, firstEnd, ends };
+}
+
+function lineArg(v: unknown, field: string): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) throw new DocifyError("invalid_input", `${field} must be a whole number of at least 1`, field);
+  return v;
+}
+
+type LineSelection = { start?: number; end?: number; cursor?: string; revision?: string };
+
+function lineSelection(input: OpenInput, heading: string | null): LineSelection | null {
+  const start = lineArg(input.startLine, "startLine");
+  const end = lineArg(input.endLine, "endLine");
+  const cursor = input.cursor === undefined || input.cursor === null ? undefined : String(input.cursor);
+  const revision = input.expectedRevision === undefined || input.expectedRevision === null ? undefined : String(input.expectedRevision);
+  if (start === undefined && end === undefined && cursor === undefined && revision === undefined) return null;
+  if (heading !== null) throw new DocifyError("invalid_input", "heading cannot be combined with startLine, endLine, cursor or expectedRevision", "heading");
+  if (cursor !== undefined && (start !== undefined || end !== undefined)) throw new DocifyError("invalid_input", "cursor continues an earlier read; do not combine it with startLine or endLine", "cursor");
+  if (cursor === undefined && start === undefined) {
+    // endLine or expectedRevision alone would be ambiguous: say where to start.
+    const field = end !== undefined ? "endLine" : "expectedRevision";
+    throw new DocifyError("invalid_input", `${field} needs startLine (or a cursor)`, field);
+  }
+  if (start !== undefined && end !== undefined && end < start) throw new DocifyError("invalid_input", `endLine ${end} is before startLine ${start}`, "endLine");
+  return { start, end, cursor, revision };
+}
+
+type OpenBase = Pick<OpenResult, "source" | "path" | "heading" | "maxTokens" | "section" | "passages" | "omitted" | "continueFrom" | "otherMatches" | "suggestions">;
+type OpenPlain = (status: OpenStatus, message: string, suggestions?: string[], label?: string) => OpenResult;
+
+// Exact normalized lines of one document, read from this store's snapshot and checked against its hash.
+// No passage fallback: when the snapshot cannot be read, the result is snapshot_unavailable.
+function openLines(docify: Docify, src: SourceRow, gen: GenerationRow | null, path: string, sel: LineSelection, maxTokens: number, nonce: string, base: OpenBase, plain: OpenPlain): OpenResult {
+  const srcId = clip(src.id, ECHO_TOKENS);
+  const shownPath = clip(path, ECHO_TOKENS);
+  const cur = sel.cursor !== undefined ? parseCursor(sel.cursor) : undefined;
+  if (cur === null) throw new DocifyError("invalid_input", "cursor is not one docs_open returned", "cursor");
+  const rev = sel.revision !== undefined ? parseRevision(sel.revision) : undefined;
+  if (rev === null) throw new DocifyError("invalid_input", "expectedRevision is not one docs_open returned", "expectedRevision");
+  const changed = () =>
+    plain("generation_changed", `Source ${srcId} was prepared again since that ${cur ? "cursor" : "revision"} was issued. Open ${shownPath} again without a cursor or expected revision, from the line you need.`);
+  for (const t of [cur, rev]) if (t && (!gen || t.generation !== gen.id)) return changed();
+  if (!gen) return plain("not_indexed", `Source ${srcId} has no prepared generation. Run docify prepare ${srcId}.`);
+
+  const urlPath = path.split("#")[0]!;
+  type DocumentRow = { id: number; path: string; url: string | null; normalized_file: string; normalized_sha256: string };
+  const candidates = docify.db.query<DocumentRow, [number, string, string]>(
+    "SELECT id, path, url, normalized_file, normalized_sha256 FROM documents WHERE generation_id = ? AND (path = ? OR url = ?) ORDER BY id",
+  );
+  // A crawled directory URL and its index.html URL can have the same logical path.
+  const identity = (row: DocumentRow): LineDoc => ({ source: src.id, docId: row.id, generation: gen.id, sha: row.normalized_sha256 });
+  let doc: DocumentRow | undefined, sawPath = false, sawRevision = false;
+  for (const row of candidates.iterate(gen.id, path, urlPath)) {
+    sawPath = true;
+    const key = identity(row);
+    if (rev && rev.mac !== lineMac(key, "revision")) continue;
+    sawRevision = true;
+    if (cur && cur.mac !== lineMac(key, "cursor", cur.line, cur.offset, cur.end)) continue;
+    doc = row;
+    break;
+  }
+  if (!doc) {
+    if (sawPath && rev && !sawRevision) throw new DocifyError("invalid_input", "expectedRevision belongs to another document", "expectedRevision");
+    if (sawPath && cur) throw new DocifyError("invalid_input", "cursor belongs to another document, or was changed", "cursor");
+    const all = docify.db.query<{ path: string; url: string | null }, [number]>("SELECT path, url FROM documents WHERE generation_id = ?").all(gen.id);
+    return plain("not_found", `No document ${shownPath} in ${srcId}.`, closePaths(all.map((d) => d.url ?? d.path), path));
+  }
+  const ld = identity(doc);
+  const revision = documentRevision(ld);
+
+  const rel = gen.snapshot_dir ? snapshotRel(gen.snapshot_dir, doc.normalized_file) : null;
+  const bytes = rel ? readNormalizedSnapshot(join(docify.config.home, "snapshots"), join(docify.config.home, "snapshots", src.id, String(gen.id)), rel, doc.normalized_sha256) : null;
+  if (!bytes) return { ...plain("snapshot_unavailable", `The stored text of ${shownPath} in ${srcId} is missing or damaged. Run docify prepare ${srcId} to rebuild it.`), revision };
+  const normalized = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  // The legacy framer masks nonce collisions. Exact line reads must preserve those characters.
+  while (normalized.includes(nonce) || (doc.url ?? doc.path).includes(nonce) || src.id.includes(nonce)) nonce += newNonce();
+  const first = cur?.line ?? sel.start ?? 1;
+  const line = first - 1, offset = cur?.offset ?? 0;
+  const requestedEnd = cur?.end ?? sel.end ?? Infinity;
+  const window = lineWindow(normalized, first, offset, requestedEnd, maxTokens);
+  const { total } = window;
+  const last = Math.min(requestedEnd, total);
+  if (cur && (line < 0 || line >= total || requestedEnd > total || last <= line || window.start >= window.firstEnd))
+    throw new DocifyError("invalid_input", "cursor is not one docs_open returned", "cursor");
+  if (first > Math.max(total, 1))
+    return { ...plain("out_of_range", `Line ${first} is beyond the end of ${shownPath}, which has ${total} line${total === 1 ? "" : "s"}.`), revision, totalLines: total };
+
+  const doc0 = `document: ${clip(`${src.library}@${src.version ?? "unknown"}`, ECHO_TOKENS)} | ${clip(doc.url ?? doc.path, ECHO_TOKENS)}`;
+  const render = (content: string, first: number, endLine: number, partial: boolean, cursor: string | null, tokens: number) => {
+    const shown = content.endsWith("\n") ? content.slice(0, -1) : content;
+    const out = [HEADER, `status: ok | tokens: ${tokens}`, `revision: ${revision}`];
+    out.push(`lines: ${first}-${endLine} of ${total}${partial || offset > 0 ? " (part of a long line)" : ""}${content && !content.endsWith("\n") && !partial ? " (no final newline)" : ""}`);
+    if (cursor) out.push(`cursor: ${cursor}`);
+    out.push(frameOpen(nonce), doc0, content ? shown.split("\n").map((s, i) => `${first + i}\t${s}`).join("\n") : "(empty)", frameClose(nonce));
+    return out.join("\n");
+  };
+  const measure = (content: string, first: number, endLine: number, partial: boolean, cursor: string | null) => {
+    let tokens = countTokens(render(content, first, endLine, partial, cursor, 0));
+    let text = render(content, first, endLine, partial, cursor, tokens);
+    for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
+      tokens = countTokens(text);
+      text = render(content, first, endLine, partial, cursor, tokens);
+    }
+    return { text, tokens };
+  };
+  const done = (content: string, first: number, endLine: number, partial: boolean, cursor: string | null) => {
+    const m = measure(content, first, endLine, partial, cursor);
+    return { ...base, status: "ok" as const, text: m.text, tokens: m.tokens, revision, cursor, content, startLine: first, endLine, totalLines: total };
+  };
+
+  if (line >= last) {
+    // Empty document, or an empty range at its end.
+    const m = measure("", line + 1, line, false, null);
+    if (m.tokens > maxTokens) throw overBudget(m.tokens, maxTokens);
+    return done("", line + 1, line, false, null);
+  }
+
+  // k whole lines from the position (the first one from its offset).
+  const whole = (k: number) => {
+    const content = normalized.slice(window.start, window.ends[k - 1]!);
+    const next = line + k;
+    return { content, cursor: next < last ? cursorOf(ld, next + 1, 0, last) : null, endLine: line + k };
+  };
+  const fits = (k: number) => {
+    const w = whole(k);
+    return measure(w.content, line + 1, w.endLine, false, w.cursor).tokens <= maxTokens;
+  };
+  // Cap tokenizer work separately from output size; especially compressible text may use another page.
+  const maxChars = maxTokens * 8;
+  let lo = 0;
+  let hi = window.ends.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo > 0) {
+    const w = whole(lo);
+    return done(w.content, line + 1, w.endLine, false, w.cursor);
+  }
+
+  // Not even the rest of one line fits: return its longest head that does, cut between code points.
+  const tail = normalized.slice(window.start, window.firstEnd);
+  // Only the head that could fit is split into code points; a lone high surrogate at the cut is dropped.
+  const rest = Array.from(tail.slice(0, maxChars + 1));
+  if (tail.length > maxChars + 1 || /[\uD800-\uDBFF]$/.test(rest.at(-1) ?? "")) rest.pop();
+  const part = (n: number) => {
+    const content = rest.slice(0, n).join("");
+    const done_ = content.length >= tail.length;
+    const cursor = done_ ? (line + 1 < last ? cursorOf(ld, line + 2, 0, last) : null) : cursorOf(ld, line + 1, offset + content.length, last);
+    return { content, cursor, partial: !done_ };
+  };
+  lo = 0;
+  hi = rest.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const p = part(mid);
+    if (measure(p.content, line + 1, line + 1, true, p.cursor).tokens <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo === 0) {
+    const p = part(1);
+    throw overBudget(measure(p.content, line + 1, line + 1, true, p.cursor).tokens, maxTokens);
+  }
+  const p = part(lo);
+  return done(p.content, line + 1, line + 1, true, p.cursor);
+}
+
 function closePaths(all: string[], path: string): string[] {
   const stem = (p: string) => (p.split(/[/#?]/).filter(Boolean).at(-1) ?? p).replace(/\.[a-z0-9]+$/i, "").toLowerCase();
   const want = stem(path);
@@ -1213,6 +1448,7 @@ export function open(docify: Docify, input: OpenInput): OpenResult {
   const maxTokens = Math.max(200, Math.min(input.maxTokens ?? 3000, 20000));
   const heading = input.heading?.trim() ? input.heading.trim() : null;
   const base = { source: input.source, path: input.path, heading, maxTokens, section: null, passages: [], omitted: 0, continueFrom: null, otherMatches: [], suggestions: [] };
+  const lines = lineSelection(input, heading);
   const nonce = newNonce();
   // Suggestions are capped, then dropped from the end until the text fits.
   const plain = (status: OpenStatus, message: string, suggestions: string[] = [], label = "close matches"): OpenResult => {
@@ -1236,6 +1472,8 @@ export function open(docify: Docify, input: OpenInput): OpenResult {
     }
     const srcId = clip(src.id, ECHO_TOKENS);
     const gen = src.active_generation ? docify.getGeneration(src.active_generation) : null;
+    // An old revision or cursor reports the refresh first, even when the document, or the generation, is gone.
+    if (lines) return openLines(docify, src, gen && gen.status === "active" ? gen : null, input.path, lines, maxTokens, nonce, base, plain);
     if (!gen || gen.status !== "active") return plain("not_indexed", `Source ${srcId} has no prepared generation. Run docify prepare ${srcId}.`);
 
     const urlPath = input.path.split("#")[0]!;
@@ -1273,7 +1511,7 @@ export function open(docify: Docify, input: OpenInput): OpenResult {
     let shownMatches = OPEN_MATCHES;
     const render = (n: number, cut: string | null, tokens: number) => {
       const lines = [...headerLines(nonce), `status: ok | tokens: ${tokens}`];
-      if (doc0) lines.push(`document: ${clip(`${doc0.library}@${doc0.version ?? "unknown"}`, label)} | ${clip(doc0.url ?? doc0.document, label)} | passages ${n} of ${rows.length}`, `preserved source: ${clip(doc0.rawFile, label)}`);
+      if (doc0) lines.push(`document: ${clip(`${doc0.library}@${doc0.version ?? "unknown"}`, label)} | ${clip(doc0.url ?? doc0.document, label)} | passages ${n} of ${rows.length}`);
       if (section) lines.push(`section: ${clip(section.join(" > "), label)}`);
       for (const m of otherMatches.slice(0, shownMatches)) lines.push(`also matches: ${clip(m.headingPath.join(" > "), label)} (id ${m.id})`);
       if (otherMatches.length > shownMatches) lines.push(`and ${otherMatches.length - shownMatches} more matches; docs_outline lists every section id`);

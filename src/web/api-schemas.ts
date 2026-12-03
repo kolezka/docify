@@ -14,7 +14,7 @@ const ERROR_TEXT: Record<number, string> = {
   415: "JSON body required (raw bytes for /api/import)",
   500: "Internal error",
   502: "The summary provider failed or returned an unusable summary",
-  503: "A store import is running",
+  503: "Store temporarily unavailable, importing, or scan capacity or deadline reached",
 };
 
 // Every /api route can answer 401 and 403 (guards) and 503 (import running).
@@ -78,7 +78,12 @@ const Crawl4aiOptions = z
   .strict()
   .openapi("Crawl4aiOptions");
 
-const Citation = z.object({}).passthrough().openapi("Citation", { description: "Where a passage comes from: source, generation, path, line range, heading path and URL" });
+// This allowlist is also the HTTP projection; local storage paths stay in the core.
+export const Citation = z.object({
+  source: z.string(), library: z.string(), version: z.string().nullable(), document: z.string(),
+  headingPath: z.array(z.string()), lines: z.array(z.number().int()).length(2), url: z.string().nullable(),
+  linesMatchRaw: z.boolean(), generation: z.number().int(), downloadedAt: z.string().nullable(),
+}).openapi("Citation");
 
 export const SourceInfo = z
   .object({
@@ -195,6 +200,22 @@ export const PrepareBody = z
 
 export const SummaryBody = z.object({ force: z.boolean().default(false) }).strict();
 
+export const GrepBody = z.object({
+  pattern: z.string().min(1).max(512), sources: z.array(z.string().min(1)).optional(), groups: z.array(z.string().min(1)).optional(),
+  library: z.string().min(1).optional(), version: z.string().optional(), caseSensitive: z.boolean().optional(),
+  pathPrefix: z.string().optional(), pathGlobs: z.array(z.string().min(1).max(256)).min(1).max(8).optional(),
+  contextLines: z.number().int().min(0).max(3).optional(), maxMatches: z.number().int().min(1).max(100).optional(),
+  maxTokens: z.number().int().min(200).max(20000).optional(), cursor: z.string().min(1).optional(),
+}).strict().openapi("GrepInput");
+export const GrepResult = z.object({
+  status: z.enum(["ok", "partial", "no_match", "source_unknown", "not_indexed", "version_unavailable", "update_failed", "generation_changed"]),
+  reason: z.string().nullable(), text: z.string(), tokens: z.number().int(), cursor: z.string().nullable(), warnings: z.array(z.string()),
+  hits: z.array(z.object({ source: z.string(), generation: z.number().int(), path: z.string(), revision: z.string(),
+    line: z.number().int(), startLine: z.number().int(), endLine: z.number().int(), excerpt: z.string(), truncated: z.boolean(), matchTruncated: z.boolean(), passageId: z.string().nullable() })),
+  coverage: z.object({ complete: z.boolean(), filesExamined: z.number().int(), filesRead: z.number().int(), decodedBytes: z.number().int(),
+    unreadableFiles: z.number().int(), notIndexed: z.array(z.string()) }),
+}).passthrough().openapi("GrepResult");
+
 export const SearchBody = z
   .object({
     query: z.string().trim().min(1).optional().openapi({ description: "Question, API symbol or error message; give this or queries" }),
@@ -259,10 +280,20 @@ export const ScopeQuery = z.object({
 });
 
 export const ReadQuery = z.object({ maxTokens: MaxTokensQuery });
-export const OutlineQuery = z.object({ path: z.string().optional().openapi({ description: "Only documents whose path starts with this prefix" }), maxTokens: MaxTokensQuery });
+export const OutlineQuery = z.object({
+  path: z.string().optional().openapi({ description: "Only documents whose path starts with this literal prefix" }),
+  pathGlobs: z.union([z.string(), z.array(z.string()).min(1).max(8)]).optional().openapi({ type: "array", items: { type: "string" }, description: "Repeat for up to eight path globs (OR); * and ? match within a segment, ** spans segments" }),
+  detail: z.enum(["sections", "paths"]).optional(),
+  cursor: z.string().min(1).max(64).optional(),
+  maxTokens: MaxTokensQuery,
+});
 export const OpenQuery = z.object({
   path: z.string().min(1).openapi({ description: "Document path or page URL as shown in a citation" }),
   heading: z.string().optional().openapi({ description: "Section heading, case-insensitive; subsections are included" }),
+  startLine: queryInt(1, Number.MAX_SAFE_INTEGER, "First normalized line, inclusive"),
+  endLine: queryInt(1, Number.MAX_SAFE_INTEGER, "Last normalized line, inclusive; defaults to EOF"),
+  expectedRevision: z.string().min(1).optional(),
+  cursor: z.string().min(1).optional(),
   maxTokens: MaxTokensQuery,
 });
 export const SourcesQuery = z.object({
@@ -306,7 +337,9 @@ export const ReadResult = z
 
 export const OutlineResult = z
   .object({
-    status: z.enum(["ok", "no_match", "not_indexed", "source_unknown"]),
+    status: z.enum(["ok", "no_match", "not_indexed", "source_unknown", "generation_changed"]),
+    detail: z.literal("paths").optional(),
+    cursor: z.string().nullable().optional(),
     source: z.string(),
     generation: z.number().nullable(),
     documents: z.array(z.object({ path: z.string(), url: z.string().nullable(), sections: z.array(z.object({ id: z.string(), headingPath: z.array(z.string()) })) })),
@@ -319,9 +352,12 @@ export const OutlineResult = z
 
 export const OpenResult = z
   .object({
-    status: z.enum(["ok", "not_found", "not_indexed", "source_unknown"]),
+    status: z.enum(["ok", "not_found", "not_indexed", "source_unknown", "out_of_range", "generation_changed", "snapshot_unavailable"]),
     source: z.string(),
     path: z.string(),
+    revision: z.string().optional(), cursor: z.string().nullable().optional(),
+    startLine: z.number().int().optional(), endLine: z.number().int().optional(), totalLines: z.number().int().optional(),
+    content: z.string().optional().openapi({ description: "Exact normalized text in this page, including its line terminators" }),
     heading: z.string().nullable(),
     maxTokens: z.number(),
     tokens: z.number(),

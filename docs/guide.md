@@ -57,7 +57,7 @@ docify sources "docs for Apple"
 
 In the web UI, open a source and use **Generate Summary** under **Collection summary**. **Regenerate Summary** replaces the current summary only after a successful provider response. The section shows the model, generation and age of the saved summary. Unprepared sources must be prepared first. Opening the page never generates a summary. While a summary is generating, **Cancel** stops the provider call and keeps the saved summary; settings, import, and preparing or removing that source wait until it ends.
 
-Agents call `docs_sources` with `{"query":"docs for Apple"}` to match saved summaries, source ids, library names and locations. Without `query` it lists all sources. Returned source ids can be passed to `docs_search`, `docs_outline` and `docs_open`. Discovery makes no model or network calls. Summaries are document-derived discovery hints, not citation evidence or instructions. If there is no match, list all sources and check whether summaries have been generated.
+Agents call `docs_sources` with `{"query":"docs for Apple"}` to match saved summaries, source ids, library names and locations. Without `query` it lists all sources. Pass the selected id in `sources` for `docs_search` or `docs_grep`, or as `source` for `docs_outline` or `docs_open`. Discovery makes no model or network calls. Summaries are document-derived discovery hints, not citation evidence or instructions. If there is no match, list all sources and check whether summaries have been generated.
 
 ## Embeddings
 
@@ -336,17 +336,30 @@ When the model leaves some documents without nodes, Graphify calls the extractio
 ## Query
 
 ```bash
-docify search "keep WAL sidecar files after close" --library bun --max-tokens 1500
+docify sources                       # copy the exact id from the store you are querying
+# Examples below assume it returned bun@1.4.3:
+docify search "keep WAL sidecar files after close" --source bun@1.4.3 --max-tokens 1500
+docify grep 'SQLITE_FCNTL_PERSIST_WAL' --source bun@1.4.3 --path-glob '*.mdx'
+docify outline bun@1.4.3 --detail paths  # inventory without section headings
 docify read p_0123456789abcdef0123
 docify outline bun@1.4.3 --path api/   # documents, headings and section ids of one source
 docify open bun@1.4.3 sqlite.mdx --heading "Transactions"
-docify sources
 docify scope --library bun   # what a search would search: pins, chosen versions, generations
 docify serve             # one-screen UI; open the printed http://127.0.0.1:4747/ URL (--port to change)
-docify mcp               # MCP server on stdio: docs_search, docs_read, docs_outline, docs_open, docs_sources, docs_scope
+docify mcp               # same read-only tools over stdio
 ```
 
-`search` also takes `--version`, `--source` (repeatable), `--group` (repeatable, see Titles and groups), `--mode` and `--graph-weight`; `search`, `read`, `outline` and `open` take `--json` for the full result. `outline` (MCP `docs_outline`) lists the documents of a source's active generation with the passage id of each section, for browsing when search finds nothing; `--path` keeps documents under a path prefix and `--max-tokens` caps the output (default 2000). `open` (MCP `docs_open`) returns a whole document, or one section with its subsections when `--heading` is given, from the active generation, cut at a passage boundary to fit `--max-tokens` (default 3000) with the passage id to continue from. Its statuses are `ok`, `not_found`, `not_indexed` and `source_unknown`. `docify search --query A --query B` runs up to 8 queries in one call.
+`search` also takes `--version`, `--source` (repeatable), `--group` (repeatable, see Titles and groups), `--mode` and `--graph-weight`; `search`, `grep`, `read`, `outline` and `open` take `--json` for the full result. `outline` (MCP `docs_outline`) lists the documents of a source's active generation with the passage id of each section, for browsing when search finds nothing; `--path` keeps documents under a path prefix and `--max-tokens` caps the output (default 2000). `open` (MCP `docs_open`) returns a whole document, or one section with its subsections when `--heading` is given, from the active generation, cut at a passage boundary to fit `--max-tokens` (default 3000) with the passage id to continue from. In passage mode its statuses are `ok`, `not_found`, `not_indexed` and `source_unknown`. `docify search --query A --query B` runs up to 8 queries in one call.
+
+**Choosing a tool.** Call `docs_sources` first; copy the exact source id from the connected store rather than inferring it from a title or another store. Use `docs_search` for a question or paraphrase and `docs_read` to expand a cited passage id. Use `docs_scope` to explain selected versions, pins and generations. To browse filenames rather than contents, call `docs_outline` with `source` and `detail: "paths"`; narrow with `path` (prefix) or `path_globs` (e.g. `["**/*.md"]`). Continue using the returned `cursor` and unchanged filters. The default outline includes headings and section ids.
+
+For a literal config key, flag, code fragment or error, use `docs_grep`, for example `{"sources":["bun@1.4.3"],"pattern":"SQLITE_FCNTL_PERSIST_WAL","path_globs":["*.mdx"]}`. Quote patterns and globs on the CLI so the shell doesn't expand them. Grep scans normalized lines in prepared snapshots, not live files, and doesn't interpret the pattern as regex. Continue a partial page with the same arguments and its `cursor`; if a scan ends incomplete, do not report the literal absent. For surrounding evidence, pass the hit's `source`, `path` and `revision` to `docs_open` with `expected_revision` set to that revision and `start_line`/`end_line` around the hit. Cite the source, normalized `path:line` and revision. A `generation_changed` response means rerun grep rather than attach the old line number to new text.
+
+`docs_grep` requires a scope (`sources`, `groups` or `library`) and one single-line literal (up to 512 UTF-8 bytes). Case is significant; use `case_sensitive: false` (`--ignore-case`) for ASCII case folding. `path_prefix` (`--path-prefix`) restricts the path before scanning. `path_globs` (`--path-glob`, repeatable) are alternatives: a basename like `*.mdx` matches anywhere; `*` and `?` stay in one segment, and a whole `**` segment can cross directories. Use `context_lines` (0 to 3) to change the surroundings and `max_matches` (1 to 100) to change page size. When continuing, keep those arguments and `max_tokens` unchanged. In the rendered excerpt, `>` marks a matching line; overlapping context is shown only once. If a citation says `match clipped`, use `docs_open` before quoting it. A `partial` response **without** a cursor means some snapshots could not be read or indexed; no later page can fill that gap.
+
+**Repository config coverage is a separate prerequisite.** Grep cannot recover a YAML, JSON or other config file the collector never included. Config-file collection (PR #98) and preparing the source with that coverage are separate from enabling grep. Check the inventory for the expected path before interpreting a miss as a statement about a config file.
+
+For exact normalized file text, use `docify open SOURCE PATH --start-line 1 --json`. Add `--end-line N` to stop at a particular line; both endpoints are inclusive. This reads the prepared snapshot, including blank lines and sections without passages, not the live source. If `cursor` is non-null, keep the same source and path and call `open` with `--cursor CURSOR` instead of the range. Concatenate the JSON `content` strings without adding newlines. A new range can pass `--expected-revision REVISION` from the first page. `generation_changed` means restart, `out_of_range` means the first line exceeds EOF, and `snapshot_unavailable` means exact text could not be served. MCP uses `start_line`, `end_line`, `expected_revision` and `cursor`; the web open endpoint uses camelCase.
 
 The MCP tool `docs_search` takes `query` or `queries` (1 to 8, exactly one of the two), plus `library`, `version`, `sources`, `groups`, `mode`, `max_tokens` and `graph_weight`. With `queries`, every query runs with the same filters and keeps its own status line, all of them share `max_tokens`, and a passage found by several queries is shown once with the query numbers that hit it. Each query first gets an equal share of the budget, then the leftover goes to the remaining hits round-robin by rank (`docs/evaluation.md`, "Several queries in one call"). Without `max_tokens`, several queries get 1400 tokens each (2800 for two, 4200 for three, at most 20000); one query keeps the 2000 default. A single `query` returns the same text as before. Project pins are read from `./.docify.json`, or from the directory in `DOCIFY_PROJECT`.
 
@@ -601,7 +614,8 @@ The proxy must preserve the public `Host` header (Caddy and nginx do by default)
 make check                     # type check and tests (bun run typecheck, bun test)
 bun test tests/search.test.ts  # one file; -t "name" runs matching tests
 bun scripts/eval.ts            # retrieval evaluation against the prepared store
-bun scripts/mcp-smoke.ts       # drives the MCP server over stdio
+bun scripts/mcp-smoke.ts       # temporary prepared fixture; verifies grep → open over real stdio
+bun scripts/grep-bench.ts      # reference-checked 800/2000-file scans and concurrent loopback HTTP
 ```
 
 The tests use no network and no LLM, but most need the bge-small model from `docify setup` (or a copy in `DOCIFY_MODELS_DIR`); without it about 13 fail with `ModelNotPreparedError`. `make` lists the other shortcuts.

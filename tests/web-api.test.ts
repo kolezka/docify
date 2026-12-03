@@ -86,6 +86,20 @@ async function prepared(d: ReturnType<typeof newDocify>, roots: string) {
   return source.id;
 }
 
+test("literal grep hits reopen at the same revision over HTTP", async () => {
+  const { d, roots, call } = await setup();
+  const id = await prepared(d, roots);
+  const grep = await call("/api/grep", "POST", { pattern: "widget.start()", sources: [id], pathGlobs: ["api.md"] });
+  expect(grep.status).toBe(200);
+  expect(grep.data.status).toBe("ok");
+  const [hit] = grep.data.hits;
+  expect(hit).toMatchObject({ source: id, path: "api.md", line: 3 });
+  const range = await call(`/api/sources/${encodeURIComponent(id)}/open?path=api.md&startLine=3&endLine=3&expectedRevision=${encodeURIComponent(hit.revision)}`);
+  expect(range.data.content).toBe("Call widget.start() to begin.\n");
+  expect(JSON.stringify(grep.data)).not.toContain(d.config.home);
+  expect((await call("/api/grep", "POST", { pattern: "widget" })).status).toBe(400);
+});
+
 test("status reports the version, store and source counts", async () => {
   const { d, roots, call } = await setup();
   await prepared(d, roots);
@@ -129,6 +143,7 @@ test("search takes one query or several, and refuses both or neither", async () 
   expect(one.status).toBe(200);
   expect(one.data.status).toBe("ok");
   expect(one.data.hits[0].citation.document).toBe("guide.md");
+  expect(one.data.hits[0].citation).not.toHaveProperty("rawFile");
   const many = await call("/api/search", "POST", { queries: ["frobnicate option", "widget.start"], mode: "lexical", sources: [id] });
   expect(many.status).toBe(200);
   expect(many.data.queries.map((q: { status: string }) => q.status)).toEqual(["ok", "ok"]);
@@ -165,6 +180,34 @@ test("scope, outline and open answer like the CLI commands", async () => {
   for (const path of [`/api/sources/${enc}/open`, `/api/sources/${enc}/outline?maxTokens=12`, `/api/sources/${enc}/open?path=guide.md&maxTokens=abc`, `/api/read/p_x?maxTokens=99999`]) {
     const res = await call(path);
     expect([path, res.status, res.data.code]).toEqual([path, 400, "invalid_input"]);
+  }
+});
+
+test("open takes inclusive normalized line coordinates", async () => {
+  const { d, roots, call } = await setup();
+  const id = await prepared(d, roots);
+  const path = `/api/sources/${encodeURIComponent(id)}/open?path=guide.md`;
+  const page = await call(`${path}&startLine=2&endLine=3`);
+  expect(page.status).toBe(200);
+  expect(page.data.content).toBe("\nInstall with the widget command.\n");
+  expect(page.data.revision).toEqual(expect.any(String));
+  for (const invalid of ["&endLine=4", "&startLine=0", "&startLine=2&heading=Options", "&startLine=2&endLine=1"]) {
+    const reply = await call(path + invalid);
+    expect([reply.status, reply.data.code]).toEqual([400, "invalid_input"]);
+  }
+});
+
+test("hosted passage citations contain logical paths and no snapshot filenames", async () => {
+  const { d, roots, call } = await setup();
+  const id = await prepared(d, roots);
+  const op = await call(`/api/sources/${encodeURIComponent(id)}/open?path=guide.md`);
+  expect(op.data.passages[0].citation.document).toBe("guide.md");
+  const read = await call(`/api/read/${op.data.passages[0].id}`);
+  expect(read.data.citation.document).toBe("guide.md");
+  for (const result of [op, read]) {
+    expect(result.status).toBe(200);
+    expect(JSON.stringify(result.data)).not.toContain(d.config.home);
+    expect(JSON.stringify(result.data)).not.toContain('"rawFile":');
   }
 });
 

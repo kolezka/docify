@@ -85,12 +85,13 @@ test("an exported store imports into an empty home and answers the same queries"
   expect(after.status).toBe("ok");
   expect(after.hits.map((h) => h.id)).toEqual(before.hits.map((h) => h.id));
   const id = after.hits[0]!.id;
-  // The text carries a per-response nonce and the snapshot path, so compare the passage itself.
+  // Rendered text carries a per-response nonce, so compare the stored passage itself.
   const passage = (d: Docify) => d.db.query<{ text: string }, [string]>("SELECT text FROM passages WHERE id = ?").get(id)!.text;
   expect(passage(dst)).toBe(passage(src));
   const r2 = read(dst, id);
   expect(r2.status).toBe("ok");
-  expect(r2.text).toContain(join(dstHome, "snapshots"));
+  expect(r2.citation?.rawFile).toStartWith(join(dstHome, "snapshots") + "/");
+  expect(r2.text).not.toContain(dstHome);
   // open() reads the normalized snapshot file, so this proves the files arrived.
   const doc = open(dst, { source: "lib@1", path: "guide.md", heading: "Usage" });
   expect(doc.status).toBe("ok");

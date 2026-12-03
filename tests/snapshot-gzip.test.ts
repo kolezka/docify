@@ -155,8 +155,10 @@ test("raw HTML and normalized copies are stored gzipped, raw Markdown stays plai
   const notesDoc = docs.find((doc) => doc.path === "notes.md")!;
   expect(notesDoc.raw_file.endsWith("/raw/notes.md")).toBe(true);
   expect(readFileSync(notesDoc.raw_file, "utf8")).toBe(notes);
-  // A cited Markdown source is a file an agent can open at the cited lines.
-  expect(read(d, passageOf(d, "notes.md")).text).toContain(`preserved source: ${notesDoc.raw_file}`);
+  const cited = read(d, passageOf(d, "notes.md"));
+  expect(cited.citation?.rawFile).toBe(notesDoc.raw_file);
+  expect(cited.text).toContain("notes.md");
+  expect(cited.text).not.toContain(notesDoc.raw_file);
 
   await expectServes(d);
   expect((await d.prepare("site@1", { graph: false, fetcher })).status).toBe("unchanged");

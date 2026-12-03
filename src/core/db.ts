@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const SCHEMA_VERSION = 1;
@@ -116,6 +116,24 @@ CREATE TABLE IF NOT EXISTS node_passages (
 CREATE INDEX IF NOT EXISTS node_passages_passage ON node_passages(passage_rowid);
 CREATE INDEX IF NOT EXISTS documents_gen ON documents(generation_id);
 `;
+
+// A query must not run writer initialization (mkdir/chmod/DDL). An absent store
+// has the same empty catalog as before, without creating files on the user's disk.
+export function openQueryDb(home: string): Database {
+  const path = join(home, "docify.sqlite");
+  if (!statSync(path, { throwIfNoEntry: false })) {
+    const db = new Database(":memory:", { strict: true });
+    db.run(SCHEMA);
+    db.run("PRAGMA query_only = ON");
+    return db;
+  }
+  const db = new Database(path, { readonly: true, strict: true });
+  try {
+    const version = db.query<{ value: string }, []>("SELECT value FROM meta WHERE key = 'schema_version'").get();
+    if (version?.value !== String(SCHEMA_VERSION)) throw new Error("Prepared store has an incompatible schema");
+    return db;
+  } catch (err) { db.close(); throw err; }
+}
 
 export function openDb(home: string): Database {
   // Owner-only: the store holds copies of documents and must not be readable by other users.

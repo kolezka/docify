@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import { openDb, nowIso, SCHEMA_VERSION } from "./db.ts";
+import { openDb, openQueryDb, nowIso, SCHEMA_VERSION } from "./db.ts";
 import { loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
@@ -329,11 +329,11 @@ export class Docify {
   private current: DocifyConfig;
   private readonly overrides: Partial<DocifyConfig>;
 
-  constructor(config: Partial<DocifyConfig> & { home?: string } = {}) {
+  constructor(config: Partial<DocifyConfig> & { home?: string } = {}, access: "writer" | "query" = "writer") {
     const base = loadConfig(config.home);
     this.overrides = config;
     this.current = { ...base, ...config };
-    this.database = openDb(this.current.home);
+    this.database = access === "query" ? openQueryDb(this.current.home) : openDb(this.current.home);
     this.logs = new LogStore(() => this.config);
   }
 
