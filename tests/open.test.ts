@@ -106,7 +106,8 @@ test("opens a whole document in passage order", () => {
   const b = body(r.text);
   const order = ["Intro text", "Run the installer", "Linux", "Homebrew", "Call the main", "First example", "Advanced notes", "Second example"].map((s) => b.indexOf(s));
   expect(order.every((x, i) => x >= 0 && (i === 0 || x > order[i - 1]!))).toBe(true);
-  expect(r.text).toContain("preserved source: ");
+  expect(r.text).toContain("guide.md");
+  expect(r.text).not.toContain(d.config.home);
   for (const p of r.passages) expect(r.text).toContain(`id ${p.id}`);
   expect(r.tokens).toBe(countTokens(r.text));
   expect(r.text).toContain(`tokens: ${r.tokens}`);

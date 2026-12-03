@@ -5,6 +5,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Docify, DocifyError, sourceLabels, validateGroups, type CrawlProvider } from "./core/docify.ts";
 import { summarizeSource } from "./core/summary.ts";
 import { discoverSources, open, outline, read, renderSavedCrawls, renderSources, scope, search, searchMany, sources, type Mode } from "./core/search.ts";
+import { grepReadOnly } from "./core/grep-reader.ts";
+import { loadConfig } from "./core/config.ts";
 import { embedTexts, loadEmbedder } from "./core/embed.ts";
 import { exportStore, importStore } from "./core/backup.ts";
 import { compressSnapshots } from "./core/compress-snapshots.ts";
@@ -46,6 +48,9 @@ Preparation (may use the network or the configured graph provider):
 
 Queries (local and offline only):
   sources [topic] [--json]       discover collections using saved summaries, or list all sources
+  grep <literal> (--source ID | --group G | --library L) [--version V] [--ignore-case]
+                                [--path-prefix PREFIX] [--path-glob GLOB] [--context-lines N]
+                                [--max-matches N] [--max-tokens N] [--cursor C] [--json]
   search <query> [--library L] [--version V] [--source ID] [--group G] [--mode combined|lexical|vector|graph] [--max-tokens N] [--graph-weight W] [--json]
   search --query Q [--query Q ...] [same options]
                                 up to 8 queries in one call, sharing --max-tokens
@@ -53,9 +58,11 @@ Queries (local and offline only):
   scope [--library L] [--version V] [--source ID] [--group G] [--json]
                                 show what search would search with these filters
   read <passage-id> [--max-tokens N] [--json]
-  outline <source-id> [--path PREFIX] [--max-tokens N] [--json]
-  open <source-id> <path> [--heading H] [--max-tokens N] [--json]
-                                a whole document, or one section of it
+  outline <source-id> [--detail sections|paths] [--path PREFIX] [--path-glob GLOB ...]
+                                [--cursor C] [--max-tokens N] [--json]
+  open <source-id> <path> [--heading H | --start-line N [--end-line N] | --cursor C]
+                                [--expected-revision R] [--max-tokens N] [--json]
+                                use --start-line 1 to read exact normalized text to EOF
   pin <library> [version]       pin (or unpin) a version in ./.docify.json
 
 Backup (the database, settings and prepared snapshots; not models or the Graphify runtime):
@@ -103,6 +110,8 @@ async function main(argv: string[]) {
       mode: { type: "string" },
       "max-tokens": { type: "string" },
       path: { type: "string" },
+      detail: { type: "string" },
+      "path-glob": { type: "string", multiple: true },
       json: { type: "boolean" },
       "no-graph": { type: "boolean" },
       "graph-only": { type: "boolean" },
@@ -114,9 +123,17 @@ async function main(argv: string[]) {
       port: { type: "string" },
       host: { type: "string" },
       "allowed-host": { type: "string", multiple: true },
+      "ignore-case": { type: "boolean" },
+      "path-prefix": { type: "string" },
+      "context-lines": { type: "string" },
+      "max-matches": { type: "string" },
       "graph-weight": { type: "string" },
       require: { type: "string" },
       heading: { type: "string" },
+      "start-line": { type: "string" },
+      "end-line": { type: "string" },
+      "expected-revision": { type: "string" },
+      cursor: { type: "string" },
       git: { type: "boolean" },
       crawler: { type: "string" },
       ignore: { type: "string", multiple: true },
@@ -146,7 +163,22 @@ async function main(argv: string[]) {
     await import("./web/server.ts").then((m) => m.startServer(port, { host, allowedHosts: values["allowed-host"], accounts: m.accountsFromEnv() }));
     return;
   }
-  const docify = new Docify();
+  if (command === "grep") {
+    if (positionals.length !== 1) throw new DocifyError("invalid_input", "give one quoted literal pattern");
+    const number = (v: string | undefined) => v === undefined ? undefined : /^\d+$/.test(v) ? Number(v) : NaN;
+    let config;
+    try { config = loadConfig(); }
+    catch { throw new DocifyError("unavailable", "Cannot read prepared store configuration"); }
+    const r = grepReadOnly(config, { pattern: positionals[0]!, sources: values.source, groups: values.group, library: values.library, version: values.version,
+      project: process.env.DOCIFY_PROJECT ?? process.cwd(), caseSensitive: !values["ignore-case"], pathPrefix: values["path-prefix"],
+      pathGlobs: values["path-glob"], contextLines: number(values["context-lines"]), maxMatches: number(values["max-matches"]),
+      maxTokens: number(values["max-tokens"]), cursor: values.cursor });
+    console.log(values.json ? JSON.stringify(r, null, 2) : r.text);
+    if (r.status !== "ok" && r.status !== "partial") process.exitCode = 3;
+    return;
+  }
+  const queryOnly = ["sources", "scope", "read", "search", "open", "outline", "groups"].includes(command);
+  const docify = new Docify({}, queryOnly ? "query" : "writer");
   try {
     switch (command) {
       case "setup":
@@ -321,13 +353,21 @@ async function main(argv: string[]) {
         break;
       }
       case "outline": {
-        const r = outline(docify, { source: positionals[0] ?? "", path: values.path, maxTokens: values["max-tokens"] ? Number(values["max-tokens"]) : undefined });
+        const detail = values.detail;
+        if (detail !== undefined && detail !== "sections" && detail !== "paths") throw new DocifyError("invalid_input", "--detail must be sections or paths");
+        const r = outline(docify, { source: positionals[0] ?? "", path: values.path, pathGlobs: values["path-glob"], detail, cursor: values.cursor, maxTokens: values["max-tokens"] ? Number(values["max-tokens"]) : undefined });
         console.log(values.json ? JSON.stringify(r, null, 2) : r.text);
         if (r.status !== "ok") process.exitCode = 3;
         break;
       }
       case "open": {
-        const r = open(docify, { source: positionals[0] ?? "", path: positionals[1] ?? "", heading: values.heading, maxTokens: values["max-tokens"] ? Number(values["max-tokens"]) : undefined });
+        const r = open(docify, {
+          source: positionals[0] ?? "", path: positionals[1] ?? "", heading: values.heading,
+          startLine: values["start-line"] === undefined ? undefined : Number(values["start-line"]),
+          endLine: values["end-line"] === undefined ? undefined : Number(values["end-line"]),
+          expectedRevision: values["expected-revision"], cursor: values.cursor,
+          maxTokens: values["max-tokens"] === undefined ? undefined : Number(values["max-tokens"]),
+        });
         console.log(values.json ? JSON.stringify(r, null, 2) : r.text);
         if (r.status !== "ok") process.exitCode = 3;
         break;

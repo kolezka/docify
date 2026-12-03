@@ -80,7 +80,7 @@ The Codex plugin starts `docify mcp`. The Claude Code plugin and the DeepSeek Ha
 
 | Surface | What it is for |
 | --- | --- |
-| **Agent plugins** | Claude Code, Codex and DeepSeek Harness. Tools: `docs_search`, `docs_read`, `docs_open`, `docs_outline`, `docs_sources`, `docs_scope`. Read only. |
+| **Agent plugins** | Claude Code, Codex and DeepSeek Harness. Use `docs_search` for questions, `docs_grep` for literal lines, `docs_open` for a file or range, `docs_outline` for paths or headings, `docs_read` for a passage, and `docs_sources` / `docs_scope` to choose a source. Read only. |
 | **CLI** | `docify add`, `prepare`, `search`, `read`, `open`, `outline`, `pin`, `export`, `import` and more. Every query command has `--json`. |
 | **Web UI** | `docify serve` opens a local page to add and prepare sources, watch progress logs, try searches and see the exact text an agent receives, explore the knowledge graph in 3D and change settings. |
 | **Hosted** | A Docker image for a server or Coolify, with token-protected MCP over HTTP so a whole team's agents share one prepared library. |

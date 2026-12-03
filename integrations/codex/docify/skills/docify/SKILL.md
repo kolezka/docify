@@ -1,6 +1,6 @@
 ---
 name: docify
-description: Use when answering a question about an API, option, error message or version behaviour of a library whose documentation is registered in Docify. Search the local docs first and cite the passage ids instead of answering from memory.
+description: Use when answering a question about an API, option, CLI, config, error message or version behaviour of a library whose documentation is registered in Docify. Use local search for concepts or grep for literal text; cite the passage or normalized lines instead of answering from memory.
 ---
 
 # Docify local documentation
@@ -9,29 +9,33 @@ Docify holds documentation that was downloaded and prepared on this machine. Its
 
 ## When to use it
 
-- A question about how a library function, option or config key behaves.
+- A question about how a library function, option, CLI command or config key behaves.
 - A version-specific question ("in Bun 1.2", "does 1.4 still...").
 - An error message or warning that the docs may explain.
 
-Call `docs_sources` first if you do not know which libraries and versions are registered. To find a collection by topic, pass `query`, for example `{"query":"docs for Apple"}`. Discovery reuses saved collection summaries and returns source ids; pass the selected id in `docs_search.sources` or to `docs_outline`. A summary is a discovery hint, not cited evidence. If no collection matches, list all sources without `query`. `docs_sources` also lists source groups, named sets of sources an operator defined (for example `frontend` or `apple`). To search every source of a group, pass its name in `groups` to `docs_search` or `docs_scope` instead of listing ids; `groups` and `sources` together search their union. An unknown group name returns `source_unknown` with the registered names. A source may show a display title next to its id; cite and filter by the id, never the title. Operators generate summaries explicitly with `docify summarize <source-id>` using the configured OpenAI-compatible graph provider; tools never generate them.
+Before searching, call `docs_sources` with the library name, for example `{"query":"herdr"}`, and note the exact source id. Never assume an id: the shared service and the local store can use different ids. If `docs_sources` has no such library, say so and fall back to the official docs via web search, marked as not from Docify.
 
-## How
+To find a collection by topic, pass `query`, for example `{"query":"docs for Apple"}`. Discovery reuses saved collection summaries and returns source ids; pass the selected id in `docs_search.sources` or to `docs_outline`. A summary is a discovery hint, not cited evidence. If no collection matches, list all sources without `query`. `docs_sources` also lists source groups, named sets of sources an operator defined (for example `frontend` or `apple`). To search every source of a group, pass its name in `groups` to `docs_search` or `docs_scope` instead of listing ids; `groups` and `sources` together search their union. An unknown group name returns `source_unknown` with the registered names. A source may show a display title next to its id; cite and filter by the id, never the title. Operators generate summaries explicitly with `docify summarize <source-id>` using the configured OpenAI-compatible graph provider; tools never generate them.
 
-1. `docs_search` with a focused query. Pass `library`, and `version` when the user or project names one. Omit `version` to use the project pin in `.docify.json`. Keep `max_tokens` small (800 to 2000) and raise it only when needed.
-2. If a hit says `truncated`, or you need the surrounding text, call `docs_read` with its id.
-   For a long reference page, or when you need a whole section, call `docs_open` once instead of `docs_read` many times. Pass the `source` id and the document `path` (or page URL) from a citation, and `heading` to get one section with its subsections. If the reply says passages were omitted, continue from the passage id it names, or ask again with a larger `max_tokens`. `not_found` lists close paths or the document's headings.
-3. If search returns `no_match` or `weak_match` and you suspect the docs do cover the topic, call `docs_outline` with the source id from `docs_sources` to browse its documents and headings. Narrow with `path` when the outline is cut. Then call `docs_read` with the id of the section that fits. If nothing fits, the docs do not cover it.
-4. Cite what you used as `library@version, document > heading (id p_...)`.
+## Choose a tool
+
+- **Exact string** (config key, flag, error, code): `docs_grep` with `{"pattern":"SQLITE_FCNTL_PERSIST_WAL","sources":["<exact id>"]}`. This is literal matching, not regex or semantic search. Narrow noisy results with `path_prefix` or `path_globs`. Continue with the returned `cursor` and the same filters if you need all matches; a partial scan is not evidence of absence. `>` marks a matching line, not context. Open a `match clipped` hit before quoting it.
+- **Verify the hit:** pass its exact `source`, `path`, `line` and `revision` to `docs_open` as `source`, `path`, `start_line`, and `expected_revision`. Set `end_line` to the same line or a few lines later for context. Cite `source, path:line (revision …)`. On `generation_changed`, repeat grep before citing. A returned passage id can instead be expanded with `docs_read`.
+- **Question or paraphrase:** `docs_search` with `sources: ["<exact id>"]` and a focused query. Pass the requested `version`, or omit it to use the project pin. Start with `max_tokens` 800 to 2000. Expand a truncated passage with `docs_read`; cite `library@version, document > heading (id p_...)`. Use `docs_open` with `heading` to read a whole section.
+- **Where is a file?** `docs_outline` with `{"source":"<exact id>","detail":"paths"}` lists prepared document paths without headings. Filter with `path` (prefix) or `path_globs`; continue with the same filters and the returned `cursor`. Use the default outline for section headings and ids for `docs_read`. A file that was excluded or never collected cannot be found by grep; a miss says nothing about the live repository.
+- **Wrong version or scope?** `docs_scope` shows the pins, selected versions and active generations without searching. Use it before changing sources or substituting a version.
 
 When you need to check several symbols or questions in the same library, pass `queries` (up to 8) instead of `query` in one `docs_search` call. Each query gets its own `status` line, read each one as below; the queries share `max_tokens`, a passage that several queries found is shown once with the query numbers that hit it, and every query gets a fair share of the budget before the rest is filled. Leave `max_tokens` out with `queries`: the default is 1400 tokens per query. If you set it yourself, scale it with the number of queries; 2000 for three queries loses answers.
 
 ## Reading the status
 
 - `ok`: excerpts found. They may still not answer the question; say so if they do not.
-- `no_match`: the prepared docs contain no matching passage. Say the docs do not cover it. Do not invent an answer that sounds cited.
-- `not_indexed`: the source is registered but not prepared. Tell the user to run `docify prepare <id>`.
-- `version_unavailable`: that version is not registered. The reply lists the available versions; do not substitute another version silently.
-- `update_failed` or a stale warning: the last refresh failed and older content is being served. Mention it.
+- `weak_match`: rephrase and search once more, then say the docs only partly cover it.
+- `no_match`: the selected prepared material returned no match for this query or literal. Check scope, path coverage and spelling before reporting a miss. Do not fill the gap from memory as if it were documented.
+- `source_unknown`: the id is wrong for this store. Look it up again with `docs_sources`.
+- `not_indexed`: the source is registered but not prepared. Tell the user the source needs `docify prepare <id>`; never prepare it yourself.
+- `version_unavailable`: that version is not registered. Use `docs_scope` to see the available versions; do not substitute another version silently. The operator must register and prepare a missing version.
+- `update_failed` or a stale warning: the last refresh failed and older content is being served. Mention it, and tell the user the source needs `docify prepare <id>`.
 - `error (invalid_input): max_tokens N is too small ...`: even the status lines do not fit the budget. Call again with a larger `max_tokens`, or with fewer `queries`. Nothing was searched or read wrongly; this is not a `no_match`.
 
 After `version_unavailable`, `source_unknown` or a warning that several versions match, call `docs_scope` with the same `library`, `version` and `sources` before searching again. It searches nothing; it shows which pins file and pins apply, the version chosen per library and why, the sources and generations a search would use, and the registered versions. Pick the version or source from that list instead of guessing.

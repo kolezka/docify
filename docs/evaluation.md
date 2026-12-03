@@ -164,3 +164,35 @@ Larger budgets for a batch, combined mode, one run each: 3 queries at 4000 token
 - Sequential stays far behind in every mode.
 - **Adopted:** when `queries` has more than one entry and the caller gives no `max_tokens`, the budget defaults to 1400 tokens per query (3 queries 4200, 5 queries 7000, capped at the existing 20000 limit) instead of 2000 for the whole call (`MANY_TOKENS_PER_QUERY` in `search.ts`). Here about 1300 tokens per query already gave 1.000. The rejected alternative was to keep 2000 and only have the skill tell agents to raise `max_tokens`. This trades a larger response for recall, and the number was found with these questions in view, so recheck it on another corpus.
 - Rerun of the lexical rows above at this commit with the stub embedder, 5 runs: the same within one passage, except sequential at 1500, now 0.481 in every run, and maximum tokens up to 1486 at 1500. The lexical table was left as first measured.
+
+## Literal grep over prepared snapshots (2026-12-03)
+
+The 2,000-file warm miss took 1-2 calls across 20 trials for plain files and 1-2 calls across 20 trials for gzip. Exhaustive warm p95 was 297.75 ms plain and 273.08 ms gzip (slowest-page p95 250.56 and 250.46 ms). Filtering to 10 files brought warm p95 to 2.49 ms and 2.34 ms, respectively. All 20 scenarios matched the reference scan exactly, including path, normalized line number, order and terminal coverage status.
+
+Reproduce with `bun scripts/grep-bench.ts --sizes 800,2000 --cold 8 --warm 20`. Apple M4 Pro, macOS arm64, Bun 1.4.4. Each throwaway source was prepared with a loopback embedding stub and no graph. For the plain-file case the harness unpacked the prepared normalized files and updated their database paths. It checked the normalized text of every file against the generated fixture before timing. The fixture had 82,913 decoded bytes for 800 documents and 209,637 for 2,000 (82,080 and 206,099 compressed bytes, respectively).
+
+The table gives p95 milliseconds for **all pages through completion**, not just time to the first hit. “Cold” is the first query in each of eight new Bun processes. It excludes process startup and database opening; the OS page cache was not cleared. “Warm” uses 20 runs in the same process after an unmeasured call. Percentiles use nearest rank, so the eight-sample cold p95 is the observed maximum. There was no production workload or controlled background load.
+
+| Documents | Query | Matches | Plain cold / warm ms | Gzip cold / warm ms | Warm calls, plain / gzip | Files read / decoded bytes¹ |
+| ---: | --- | ---: | ---: | ---: | --- | ---: |
+| 800 | early | 1 | 154.47 / 153.62 | 123.47 / 150.60 | 1 / 1 | 800 / 82,913 |
+| 800 | late | 1 | 120.05 / 110.88 | 195.73 / 106.63 | 1 / 1 | 800 / 82,913 |
+| 800 | miss | 0 | 109.79 / 96.45 | 118.33 / 114.00 | 1 / 1 | 800 / 82,913 |
+| 800 | broad | 13 | 137.56 / 130.16 | 163.11 / 134.30 | 2 / 2 | 801 / 83,013 |
+| 800 | narrow | 1 | 5.33 / 1.65 | 7.85 / 2.02 | 1 / 1 | 10 / 989 |
+| 2,000 | early | 1 | 311.14 / 377.91 | 448.49 / 385.18 | 1-2 / 1-2 | 2,000 / 209,637 |
+| 2,000 | late | 1 | 401.49 / 357.19 | 301.45 / 280.72 | 1-3 / 1-2 | 2,000 / 209,637 |
+| 2,000 | miss | 0 | 361.70 / 297.75 | 262.61 / 273.08 | 1-2 / 1-2 | 2,000 / 209,637 |
+| 2,000 | broad | 32 | 274.06 / 274.72 | 514.22 / 265.92 | 4 / 4 | 2,003 / 209,941 |
+| 2,000 | narrow | 1 | 13.47 / 2.49 | 8.59 / 2.34 | 1 / 1 | 10 / 989 |
+
+¹ Sum of per-page file reads and decoded bytes on the final measured warm run. Reopening a file for a continuation counts twice. “Early” and “late” put a unique literal in the first or last document. “Miss” has none. “Broad” matches every 64th file under `**/*.md`, capped at 10 matches per page. “Narrow” searches for the same literal under `bucket-0000/*.md`: the filter checked all document names but read only the 10 matching files. These are very small Markdown pages, not a measurement of large-file inflation or slow disks.
+
+**Concurrent HTTP MCP.** On the 2,000-file source a separate loopback client issued `docs_sources` both idle and 1 ms after starting a single `docs_grep` miss page. It checked both replies. Each format had 20 pairs; the lightweight call completed before the outstanding grep response in all 20 pairs for each. This measures client-visible overlap, not CPU time or a throughput limit.
+
+| Format | Idle `docs_sources` p95 ms | Paired `docs_sources` p95 ms | HTTP grep page p95 ms |
+| --- | ---: | ---: | ---: |
+| plain | 1.91 | 2.19 | 497.34 |
+| gzip | 2.30 | 2.70 | 566.23 |
+
+The host remained responsive in this one-grep case. The HTTP grep timings include worker startup and transport and cover **one bounded page**, not an exhaustive multi-page HTTP scan. Disk-cold latency, sustained concurrent grep load and hosted production latency were not measured.

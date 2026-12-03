@@ -538,6 +538,11 @@ test("searches from the page and through a personal key land in that person's hi
   expect((await call("/api/search", alice, "POST", { query: "how to serve", sources: ["bun@1.4.3"] })).status).toBe(200);
   expect((await mcp(token, "tools/call", { name: "docs_search", arguments: { query: "websocket upgrade", library: "bun" } })).data.result.isError).toBeFalsy();
   expect((await mcp(token, "tools/call", { name: "docs_search", arguments: { queries: ["first of two", "second of two"] } })).data.result.isError).toBeFalsy();
+  // Exact-text scans do not record literals in a member's history, via either transport.
+  const literal = { pattern: "setting.value", sources: ["missing@1"] };
+  expect((await call("/api/grep", "", "POST", literal)).status).toBe(401);
+  expect((await call("/api/grep", alice, "POST", literal)).data.status).toBe("source_unknown");
+  expect((await mcp(token, "tools/call", { name: "docs_grep", arguments: literal })).text).toContain("status: source_unknown");
   // Reading and listing are not searches, and a shared token belongs to no person.
   await mcp(token, "tools/call", { name: "docs_sources", arguments: {} });
   expect((await mcp(shared, "tools/call", { name: "docs_search", arguments: { query: "from the shared token" } })).status).toBe(200);

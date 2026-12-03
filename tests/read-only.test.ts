@@ -108,14 +108,18 @@ test("no query entry point writes to the store or removes snapshot files", async
     ["docs_search", { query: "walrus tusks" }],
     ["docs_search", { queries: ["walrus tusks", "narwhal horn"] }],
     ["docs_sources", {}],
+    ["docs_grep", { sources: ["upd@1"], pattern: "Walrus tusks are long teeth." }],
+    ["docs_outline", { source: "upd@1", detail: "paths", path_globs: ["*.md"] }],
     ["docs_scope", { library: "first" }],
     ["docs_outline", { source: "upd@1" }],
     ["docs_open", { source: "upd@1", path: "a.md" }],
+    ["docs_open", { source: "upd@1", path: "a.md", start_line: 1 }],
     ["docs_read", { id: s.orphanPassage }],
   ];
   for (const [name, args] of calls) {
     const r = await client.callTool({ name, arguments: args });
     expect(r.isError, `${name} failed: ${JSON.stringify(r.content)}`).toBeFalsy();
+    if (args.start_line) expect((r.content as { text: string }[])[0]!.text).toContain("5\tWalrus tusks are long teeth.");
   }
   await client.close();
 

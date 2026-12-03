@@ -1,6 +1,7 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { Docify } from "../core/docify.ts";
 import type { Handler } from "../http/guard.ts";
+import { grepHosted } from "../core/grep-hosted.ts";
 import { createMcpServer, type McpHooks } from "./tools.ts";
 
 // Stateless Streamable HTTP: one server and transport per POST, JSON responses, no sessions.
@@ -11,7 +12,7 @@ export function mcpHttpHandler(docify: Docify, opts: { project: string; maxBodyB
     if (req.method !== "POST") {
       return Response.json({ jsonrpc: "2.0", error: { code: -32000, message: "method not allowed; this server is stateless and takes POST only" }, id: null }, { status: 405, headers: { allow: "POST" } });
     }
-    const server = createMcpServer(docify, opts.project, opts.hooks?.(req));
+    const server = createMcpServer(docify, opts.project, { ...opts.hooks?.(req), runGrep: input => grepHosted(docify, input) });
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
