@@ -85,7 +85,7 @@ function proseLines(lines: string[]): boolean[] {
     if (inner) {
       // A quoted fence goes on while lines are quoted; a list item's while lines are indented
       // under its content (or blank). Any other line ends it and is read afresh.
-      const inside = inner.quote ? /^\s*>/.test(line) : line.trim() === "" || line.length - line.trimStart().length >= inner.width;
+      const inside = inner.quote ? inner.quote.test(line) : line.trim() === "" || line.length - line.trimStart().length >= inner.width;
       if (inside) {
         prose.push(false);
         const c = CLOSER.exec(inner.quote ? line.replace(inner.quote, "") : line);
