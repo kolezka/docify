@@ -1,5 +1,5 @@
 import { mkdirSync, readdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DocifyConfig, GraphProviderConfig } from "./config.ts";
 import { sha256 } from "./hash.ts";
 
@@ -27,7 +27,7 @@ export interface GraphJson {
 export interface GraphRunResult {
   graph: GraphJson;
   graphJsonText: string;
-  // Staged file name -> document path, so nodes can be mapped back.
+  // Staged file name (without its folder) -> document path, so nodes can be mapped back.
   fileToPath: Map<string, string>;
   durationMs: number;
   tokensIn: number | null;
@@ -43,8 +43,21 @@ export class GraphProviderError extends Error {}
 // Graphify skips files whose names look sensitive (seen with "secrets.md"), so staged
 // documents get neutral names. Letters and digits only: the model rewrote "d-<hash>.md"
 // as "d_<hash>.md" in source_file and Graphify then dropped those nodes as out of scope.
-export function stagedName(path: string): string {
-  return `doc${sha256(path).slice(0, 12)}.md`;
+// Code Graphify parses itself (tree-sitter, no model) keeps its extension, in a folder per real
+// directory: one flat folder made every Terraform file one module. Other code goes to the model.
+const astCode = /\.(?:py|[cm]?[jt]sx?|rb|rs|go|java|kts?|swift|[ch](?:pp)?|cc|cxx|cs|scala|php|lua|sh|bash|sql|vue|svelte|dart|exs?|erl|zig|mm?|ml|tf|tfvars|hcl|ps1|groovy|gradle)$/i;
+export function stagedName(path: string, kind?: string): string {
+  const name = `doc${sha256(path).slice(0, 12)}`;
+  const ext = kind === "code" ? astCode.exec(path)?.[0].toLowerCase() : undefined;
+  return ext ? `d${sha256(dirname(path)).slice(0, 12)}/${name}${ext}` : `${name}.md`;
+}
+
+// Graphify names file and module nodes after the staged names; show the real paths instead.
+export function unstageLabel(label: string, fileToPath: Map<string, string>): string {
+  return label.replace(/\bdoc[0-9a-f]{12}\.[a-z]+\b/g, (f) => fileToPath.get(f) ?? f).replace(/\bd[0-9a-f]{12}\b/g, (d) => {
+    for (const p of fileToPath.values()) if (`d${sha256(dirname(p)).slice(0, 12)}` === d) return dirname(p);
+    return d;
+  });
 }
 
 export function providerEnv(provider: GraphProviderConfig): Record<string, string> {
@@ -90,7 +103,7 @@ export function runtimeEnv(provider: GraphProviderConfig): Record<string, string
 export async function runGraphify(
   config: DocifyConfig,
   sourceId: string,
-  docs: { path: string; markdown: string }[],
+  docs: { path: string; markdown: string; kind?: string }[],
   signal?: AbortSignal,
   force = false,
   onOutput?: (stream: "stdout" | "stderr", text: string) => void,
@@ -106,13 +119,15 @@ export async function runGraphify(
   const fileToPath = new Map<string, string>();
   const wanted = new Set<string>();
   for (const d of docs) {
-    const name = stagedName(d.path);
-    fileToPath.set(name, d.path);
+    const name = stagedName(d.path, d.kind);
+    fileToPath.set(name.split("/").pop()!, d.path);
     wanted.add(name);
+    if (name.includes("/")) wanted.add(dirname(name));
+    mkdirSync(dirname(join(corpus, name)), { recursive: true });
     writeFileSync(join(corpus, name), d.markdown);
   }
   // Graphify's incremental extract drops nodes of files that disappear from the corpus.
-  for (const name of readdirSync(corpus)) if (!wanted.has(name)) rmSync(join(corpus, name), { recursive: true, force: true });
+  for (const name of readdirSync(corpus, { recursive: true }) as string[]) if (!wanted.has(name)) rmSync(join(corpus, name), { recursive: true, force: true });
 
   const argv = [
     config.graphifyBin,
