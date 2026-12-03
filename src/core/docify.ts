@@ -280,7 +280,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 6;
+export const PIPELINE_VERSION = 7;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
