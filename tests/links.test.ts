@@ -86,6 +86,15 @@ test("HTML links inside nav, aside, header and footer are page chrome, not links
   expect(documentLinks(docs).links).toEqual([{ from: "s/p0.html", to: "s/p1.html" }]);
 });
 
+test("HTML comments hold no links, commented-out markup and conditional comments included", () => {
+  expect(extractHrefs(`<p><a href="c.html">c</a></p><!-- <script>document.write('<a href="old.html">old</a>');</script> -->`, "html")).toEqual(["c.html"]);
+  expect(extractHrefs('<!-- <a href="old.html">old</a> --><p><a href="c.html">c</a></p>', "html")).toEqual(["c.html"]);
+  expect(extractHrefs('<!--[if IE]><link rel="stylesheet" href="ie.css"><a href="ie.html">IE</a><![endif]--><a href="c.html">c</a>', "html")).toEqual(["c.html"]);
+  // A comment inside content does not end it, and one that never closes hides nothing, as before.
+  expect(extractHrefs('<main><a href="a.html">a</a><!-- x --><a href="b.html">b</a></main>', "html")).toEqual(["a.html", "b.html"]);
+  expect(extractHrefs('<a href="a.html">a</a><!-- <a href="b.html">b</a>', "html")).toEqual(["a.html", "b.html"]);
+});
+
 test("fences at any indentation, links across a line break and stray chrome tags read as before", () => {
   // A fence inside a list item or an MDX component is indented four spaces or more, or by a tab.
   const md = "1. Step\n\n    ```md\n    [ex](./nope.md)\n    ```\n\t```\n[tab](./nope.md)\n\t```\n- x\n   ```\n   [e](./nope.md)\n     ```\n[b](./b.md)\n";
