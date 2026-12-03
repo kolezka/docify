@@ -106,6 +106,7 @@ test("a fence line with no closer below and tag text in attribute values hide no
   // A fence opened after a list marker closes inside its item; a longer fence needs a closer as long.
   expect(extractHrefs("- ```js\n  x\n  ```\n\n[Body](body.md)\n\n- ````js\n  y\n  ````\n", "markdown")).toEqual(["body.md"]);
   expect(extractHrefs("````js\n[Example](side.md)\n```\n", "markdown")).toEqual([]);
+  expect(extractHrefs("> Note:\n>\n> > ```sh\n> > make check\n> > ```\n>\n> See [Troubleshooting](troubleshooting.md).\n", "markdown")).toEqual(["troubleshooting.md"]);
   expect(extractHrefs("````\n[a](x.md)\n```\n[b](y.md)\n````\n[c](z.md)\n", "markdown")).toEqual(["z.md"]);
   expect(extractHrefs("- ```bash\n  npm i x\n  ```\n- then [Next](./b.md)\n\n[r]: ./c.md\n", "markdown")).toEqual(["./b.md", "./c.md"]);
   expect(extractHrefs("    ```\n    code\n\nSee [Body](body.md).\n", "markdown")).toEqual(["body.md"]);

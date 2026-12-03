@@ -88,7 +88,7 @@ function proseLines(lines: string[]): boolean[] {
       const inside = inner.quote ? /^\s*>/.test(line) : line.trim() === "" || line.length - line.trimStart().length >= inner.width;
       if (inside) {
         prose.push(false);
-        const c = CLOSER.exec(inner.quote ? line.replace(/^\s*>/, "") : line);
+        const c = CLOSER.exec(inner.quote ? line.replace(/^(?:\s*>)+/, "") : line);
         if (c && c[1]![0] === inner.run[0] && c[1]!.length >= inner.run.length) inner = null;
         continue;
       }
