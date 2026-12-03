@@ -103,7 +103,10 @@ test("fences at any indentation, links across a line break and stray chrome tags
 });
 
 test("a fence line with no closer below and tag text in attribute values hide no links", () => {
-  // A fence opened after a list marker is not seen, so its closer opens a fence that never closes.
+  // A fence opened after a list marker closes inside its item; a longer fence needs a closer as long.
+  expect(extractHrefs("- ```js\n  x\n  ```\n\n[Body](body.md)\n\n- ````js\n  y\n  ````\n", "markdown")).toEqual(["body.md"]);
+  expect(extractHrefs("````js\n[Example](side.md)\n```\n", "markdown")).toEqual([]);
+  expect(extractHrefs("````\n[a](x.md)\n```\n[b](y.md)\n````\n[c](z.md)\n", "markdown")).toEqual(["z.md"]);
   expect(extractHrefs("- ```bash\n  npm i x\n  ```\n- then [Next](./b.md)\n\n[r]: ./c.md\n", "markdown")).toEqual(["./b.md", "./c.md"]);
   expect(extractHrefs("    ```\n    code\n\nSee [Body](body.md).\n", "markdown")).toEqual(["body.md"]);
   expect(extractHrefs(" ```\n[ex](ex.md)\n ```\n[ok](ok.md)\n", "markdown")).toEqual(["ok.md"]);
@@ -167,6 +170,13 @@ test("a fence line with no closer below and tag text in attribute values hide no
   expect(extractHrefs('<svg><style><desc data-example="</style >">links</desc>a[href="side.md"]{color:red}</style></svg><a href="body.md">B</a>', "html")).toEqual(["body.md"]);
   // HTML inside MathML annotation-xml and SVG desc is HTML again, chrome included.
   expect(extractHrefs('<math><semantics><mi>x</mi><annotation-xml encoding="text/html"><nav><a href="side.md">S</a></nav></annotation-xml></semantics></math><a href="body.md">B</a>', "html")).toEqual(["body.md"]);
+  expect(extractHrefs('<math><annotation-xml encoding="text&#47;html"><nav><a href="side.md">S</a></nav></annotation-xml></math><a href="body.md">B</a>', "html")).toEqual(["body.md"]);
+  const svgNote = '<math><semantics><mi>x</mi><annotation-xml encoding="image/svg+xml"><svg><foreignObject><nav><a href="side.md">S</a></nav></foreignObject></svg></annotation-xml></semantics></math>';
+  expect(extractHrefs(`${svgNote}<a href="body.md">B</a>`, "html")).toEqual(["body.md"]);
+  // Only start tags and text are HTML in a MathML text element: "</script>" still closes the script.
+  expect(extractHrefs('<math><script><a href="side.md">x</a><mtext></script><a href="body.md">B</a>', "html")).toEqual(["body.md"]);
+  // "</p>" and "</br>" leave SVG as their start tags do.
+  expect(extractHrefs('<svg></p><script><script>--></script><a href="body.md"></p></script>', "html")).toEqual(["body.md"]);
   expect(extractHrefs('<svg><desc><nav><a href="side.md">S</a></nav></desc><a href="in.md">I</a></svg><a href="body.md">B</a>', "html")).toEqual(["in.md", "body.md"]);
   // A plain destination runs to whitespace or ")", parentheses before it included.
   expect(extractHrefs("See [bar](b.md#bar(int)), [v](b.md?v=(1)) and [init(_:)](init(_:)).", "markdown")).toEqual(["b.md#bar(int", "b.md?v=(1", "init(_:"]);

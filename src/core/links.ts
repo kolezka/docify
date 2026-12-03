@@ -49,9 +49,15 @@ function routeKey(u: URL): string {
 
 // Which lines of a Markdown document are outside fenced code. A line scan, because a fence
 // regex over the whole text backtracks quadratically on crafted input. Fences inside list items
-// and MDX components are indented, so any indentation counts. An opener with no closer below it
-// is no fence, as before: one stray fence line must not hide the rest of the document.
+// and MDX components are indented, so any indentation counts. An opener with no closing line of
+// its character below it is no fence, as before: one stray fence line must not hide the rest of
+// the document. One with only shorter closers below ends at the first of them, as it did when a
+// fence regex matched any run of three or more as the opener.
 const FENCE = /^\s*(`{3,}|~{3,})/;
+const CLOSER = /^\s*(`{3,}|~{3,})\s*$/;
+// A fence on the line that opens a list item or quotes a block ("- ```js", "> ```"). It ends at
+// its closer or where that container ends, as in a renderer, so it needs no closer below.
+const CONTAINER_FENCE = /^(\s*(?:(?:[-+*]|\d{1,9}[.)])\s+|>\s*)+)(`{3,}|~{3,})/;
 
 function proseLines(lines: string[]): boolean[] {
   const fences = lines.map((line) => FENCE.exec(line));
@@ -68,16 +74,40 @@ function proseLines(lines: string[]): boolean[] {
     }
     below[i] = next;
   }
+  const info = (line: string, at: number, run: string) => run[0] === "`" && line.slice(at).includes("`");
   const prose: boolean[] = [];
   let fence: string | null = null;
+  // The length a closing line needs: the opener's, or 3 when no closer that long follows.
+  let need = 0;
+  let inner: { run: string; width: number; quote: boolean } | null = null;
   for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (inner) {
+      // A quoted fence goes on while lines are quoted; a list item's while lines are indented
+      // under its content (or blank). Any other line ends it and is read afresh.
+      const inside = inner.quote ? /^\s*>/.test(line) : line.trim() === "" || line.length - line.trimStart().length >= inner.width;
+      if (inside) {
+        prose.push(false);
+        const c = CLOSER.exec(inner.quote ? line.replace(/^\s*>/, "") : line);
+        if (c && c[1]![0] === inner.run[0] && c[1]!.length >= inner.run.length) inner = null;
+        continue;
+      }
+      inner = null;
+    }
     const m = fences[i];
     if (fence) {
       prose.push(false);
-      if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length && closes(i)) fence = null;
-    } else if (m && !(m[1]![0] === "`" && lines[i]!.slice(m[0].length).includes("`")) && below[i + 1]![m[1]![0] as "`" | "~"] >= m[1]!.length) {
+      if (m && m[1]![0] === fence[0] && m[1]!.length >= need && closes(i)) fence = null;
+      continue;
+    }
+    const c = CONTAINER_FENCE.exec(line);
+    if (c && !info(line, c[0].length, c[2]!)) {
+      prose.push(false);
+      inner = { run: c[2]!, width: c[1]!.length, quote: c[1]!.includes(">") };
+    } else if (m && !info(line, m[0].length, m[1]!) && below[i + 1]![m[1]![0] as "`" | "~"] > 0) {
       prose.push(false);
       fence = m[1]!;
+      need = below[i + 1]![fence[0] as "`" | "~"] >= fence.length ? fence.length : 3;
     } else prose.push(true);
   }
   return prose;
@@ -120,7 +150,21 @@ const INTEGRATION: Record<string, Set<string>> = {
   svg: new Set(["foreignobject", "desc", "title"]),
   math: new Set(["mi", "mo", "mn", "ms", "mtext"]),
 };
-const HTML_ENCODING = /\sencoding\s*=\s*["']?(?:text\/html|application\/xhtml\+xml)(?=["'\s/>])/i;
+// The attributes of one start tag (from after its name); quoted values are consumed whole.
+const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g;
+// An annotation-xml whose encoding attribute, character references decoded, names HTML.
+function htmlEncoded(tag: string, nameEnd: number): boolean {
+  ATTRIBUTE.lastIndex = nameEnd;
+  for (let m; (m = ATTRIBUTE.exec(tag)); ) {
+    if (m[1]!.toLowerCase() !== "encoding") continue;
+    const value = (m[2] ?? m[3] ?? m[4] ?? "").replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(sol|plus););?/gi, (ref, d, x, n) =>
+      n ? (n.toLowerCase() === "sol" ? "/" : "+") : String.fromCodePoint(Math.min(d ? Number(d) : parseInt(x, 16), 0x10ffff)),
+    );
+    const v = value.toLowerCase();
+    return v === "text/html" || v === "application/xhtml+xml";
+  }
+  return false;
+}
 // Inside a script, "<!--<script>" hides the next "</script>" from the parser (script data escape
 // states). Returns where the script ends, or -1.
 const SCRIPT_TOKEN = /<!--(?:-*>)?|-->|<(\/?)script(?=[\s/>])/gi;
@@ -251,24 +295,32 @@ function stripChrome(html: string): string {
     // "/>" closes an element only inside SVG or MathML (and on svg and math themselves); HTML
     // ignores it. A slash that ends an unquoted value ("<title a=/x/>") is part of the value.
     const slash = !closing && html[j - 1] === "/" && !end.unquoted;
-    // The end tag of an integration point returns to its SVG or MathML content.
-    if (closing && top && !top.foreign && top.ip === name) {
+    // The end tag of an integration point returns to its SVG or MathML content. Only start tags
+    // and text are HTML there, so an end tag of an element around it ("</script>") closes that.
+    const outer = ctxs[ctxs.length - 2];
+    if (closing && top && !top.foreign && (top.ip === name || (outer?.foreign && outer.count.get(name)))) {
       ctxs.pop();
       top = ctxs[ctxs.length - 1];
     }
     if (top?.foreign) {
-      if (!closing && BREAKOUT.has(name)) {
+      // "</p>" and "</br>" leave SVG and MathML too, as their start tags do.
+      if (closing ? name === "p" || name === "br" : BREAKOUT.has(name)) {
         while (top?.foreign) {
           popContext(lt);
           top = ctxs[ctxs.length - 1];
         }
       } else if (!closing) {
         if (slash) continue;
+        // An svg start tag right inside a MathML annotation-xml begins SVG content of its own.
+        if (name === "svg" && top.root === "math" && top.names[top.names.length - 1] === "annotation-xml") {
+          ctxs.push({ foreign: true, root: name, names: [name], starts: [lt], count: new Map([[name, 1]]) });
+          continue;
+        }
         top.names.push(name);
         top.starts.push(lt);
         top.count.set(name, (top.count.get(name) ?? 0) + 1);
         const tag = html.slice(lt, after);
-        if (INTEGRATION[top.root]!.has(name) || (top.root === "math" && name === "annotation-xml" && HTML_ENCODING.test(tag))) ctxs.push({ foreign: false, ip: name });
+        if (INTEGRATION[top.root]!.has(name) || (top.root === "math" && name === "annotation-xml" && htmlEncoded(tag, 1 + name.length))) ctxs.push({ foreign: false, ip: name });
         continue;
       } else if (top.count.get(name)) {
         // Closes the element and the elements opened inside it, as an HTML parser does.
