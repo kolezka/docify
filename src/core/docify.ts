@@ -14,7 +14,7 @@ import { readSnapshotFile, snapshotRel, writeSnapshotFile } from "./snapshot-fil
 import { embedTexts, embeddingIdentity } from "./embed.ts";
 import { crawl4aiFetcher } from "./crawl4ai.ts";
 import { browserlessFetcher } from "./browserless.ts";
-import { groundingTerms, runGraphify, stagedName, type GraphRunResult } from "./graph.ts";
+import { groundingTerms, runGraphify, stagedName, unstageLabel, type GraphRunResult } from "./graph.ts";
 import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } from "./links.ts";
 import type { DocKind } from "./normalize.ts";
 import { extractSymbols } from "./symbols.ts";
@@ -280,7 +280,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 7;
+export const PIPELINE_VERSION = 8;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
@@ -1059,7 +1059,10 @@ export class Docify {
       const linkGraph = documentLinks(graphDocs);
       if (linkGraph.navigation.length) this.logs.append(sourceId, `Left ${linkGraph.navigation.length} navigation targets out of the link graph (linked from most pages): ${linkGraph.navigation.slice(0, 5).join(", ")}`);
       const resolver = new LinkResolver(graphDocs);
-      const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, markdown: rewriteLinksForGraph(d, d.markdown, resolver, stagedName) })), opts.signal, opts.force,
+      const kinds = new Map(graphDocs.map((d) => [d.path, d.kind]));
+      const staged = (path: string) => stagedName(path, kinds.get(path));
+      // Code goes to Graphify unchanged: a link rewrite would edit source text a parser reads.
+      const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, kind: d.kind, markdown: d.kind === "code" ? d.markdown : rewriteLinksForGraph(d, d.markdown, resolver, staged) })), opts.signal, opts.force,
         (stream, text) => this.logs.append(sourceId, text, stream, /\b(error|failed|traceback)\b/i.test(text) ? "error" : /\bwarn(?:ing)?\b/i.test(text) ? "warn" : "info"));
       writeFileSync(join(snapshotDir, "graph.json"), result.graphJsonText);
       // Only documents sent to the graph can be missing from it.
@@ -1355,9 +1358,10 @@ export class Docify {
           covered.add(doc.path);
           nodeDocs.set(n.id, doc.path);
         }
-        insertNode.run(genId, n.id, n.label, (text(n.norm_label) ? n.norm_label : n.label).toLowerCase(), text(n.file_type) ? n.file_type : null, doc?.docId ?? null);
+        const label = unstageLabel(n.label, result.fileToPath);
+        insertNode.run(genId, n.id, label, unstageLabel(text(n.norm_label) ? n.norm_label : n.label, result.fileToPath).toLowerCase(), text(n.file_type) ? n.file_type : null, doc?.docId ?? null);
         const pool = doc ? doc.passages : docs.flatMap((d) => d.passages);
-        const terms = groundingTerms(n.label);
+        const terms = groundingTerms(label);
         const scored = pool
           .map((p) => {
             const text = p.text.toLowerCase();
