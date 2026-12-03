@@ -136,7 +136,7 @@ function normalizeHtml(raw: string): NormalizedDoc {
     const heading = /^(#{1,6} .*?)\[¶\]\(#([^ )]+)[^)]*\)\s*$/.exec(line);
     if (heading) {
       line = heading[1]!.trimEnd();
-      anchors.set(out.length + 1, decodeURIComponent(heading[2]!));
+      anchors.set(out.length + 1, decodeAnchor(heading[2]!));
     }
     // Sphinx renders admonition titles as a lone word paragraph; turn the block into a quote.
     if (WARNING_WORDS.includes(line.trim()) && lines[i + 1]?.trim() === "") {
@@ -152,6 +152,16 @@ function normalizeHtml(raw: string): NormalizedDoc {
   }
   const title = out.find((l) => /^# /.test(l))?.slice(2).trim() ?? /<title>([^<]*)<\/title>/i.exec(raw)?.[1]?.trim() ?? null;
   return { title, markdown: out.join("\n"), linesMatchRaw: false, anchors };
+}
+
+// A permalink such as "#100%" is no valid escape; the anchor keeps its raw text instead of failing
+// the whole prepare.
+function decodeAnchor(anchor: string): string {
+  try {
+    return decodeURIComponent(anchor);
+  } catch {
+    return anchor;
+  }
 }
 
 function decodeEntities(text: string): string {

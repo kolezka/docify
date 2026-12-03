@@ -38,6 +38,11 @@ test("HTML keeps fenced code, quotes Sphinx warnings, strips permalinks and reco
   expect([...n.anchors.values()]).toContain("hash-algorithms");
 });
 
+test("a heading permalink that is no valid escape keeps its raw anchor", () => {
+  const n = normalize('<h2>Growth<a class="headerlink" href="#100%">¶</a></h2><h2>Pi<a class="headerlink" href="#%CF%80">¶</a></h2>', "html");
+  expect([...n.anchors.values()]).toEqual(["100%", "π"]);
+});
+
 test("chunks never split a code fence and line ranges map to the exact normalized text", () => {
   for (const [file, kind] of [
     ["bun-1.4.3/sqlite.mdx", "mdx"],
