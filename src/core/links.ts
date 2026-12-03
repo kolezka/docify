@@ -79,7 +79,7 @@ function proseLines(lines: string[]): boolean[] {
   let fence: string | null = null;
   // The length a closing line needs: the opener's, or 3 when no closer that long follows.
   let need = 0;
-  let inner: { run: string; width: number; quote: boolean } | null = null;
+  let inner: { run: string; width: number; quote: RegExp | null } | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (inner) {
@@ -88,7 +88,7 @@ function proseLines(lines: string[]): boolean[] {
       const inside = inner.quote ? /^\s*>/.test(line) : line.trim() === "" || line.length - line.trimStart().length >= inner.width;
       if (inside) {
         prose.push(false);
-        const c = CLOSER.exec(inner.quote ? line.replace(/^(?:\s*>)+/, "") : line);
+        const c = CLOSER.exec(inner.quote ? line.replace(inner.quote, "") : line);
         if (c && c[1]![0] === inner.run[0] && c[1]!.length >= inner.run.length) inner = null;
         continue;
       }
@@ -103,7 +103,9 @@ function proseLines(lines: string[]): boolean[] {
     const c = CONTAINER_FENCE.exec(line);
     if (c && !info(line, c[0].length, c[2]!)) {
       prose.push(false);
-      inner = { run: c[2]!, width: c[1]!.length, quote: c[1]!.includes(">") };
+      // The closer sits behind as many quote markers as the opener, no more.
+      const depth = c[1]!.split(">").length - 1;
+      inner = { run: c[2]!, width: c[1]!.length, quote: depth ? new RegExp(`^(?:\\s*>){${depth}}`) : null };
     } else if (m && !info(line, m[0].length, m[1]!) && below[i + 1]![m[1]![0] as "`" | "~"] > 0) {
       prose.push(false);
       fence = m[1]!;
