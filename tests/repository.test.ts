@@ -119,3 +119,29 @@ test("collect committed docs and source verbatim, skip links, binary and ignored
     await expect(readRepositoryTree(tree, { ...DEFAULT_LIMITS, maxTotalBytes: 2 }, [])).rejects.toThrow("collection limits");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("collect infrastructure configuration verbatim, skip state and lock files", async () => {
+  const root = tempDir();
+  const task = 'traefik_version: "3.3.4"\n';
+  const config = {
+    "README.md": "# Infra\n", "roles/traefik/tasks/main.yaml": task, "inventory.yml": "all: {}\n", "main.tf": 'resource "x" "y" {}\n', "prod.tfvars": "region = \"fsn1\"\n",
+    "packer.pkr.hcl": "source {}\n", "jobs/web.nomad": "job \"web\" {}\n", "templates/app.conf.j2": "{{ port }}\n", "pyproject.toml": "[tool]\n",
+    "settings.json": "{}\n", "app.ini": "[a]\n", "Dockerfile": "FROM scratch\n", "Makefile": "all:\n", "docker/Dockerfile.prod": "FROM scratch\n",
+    "terraform.tfstate": "{}\n", "terraform.tfstate.backup": "{}\n", "package-lock.json": "{}\n", "pnpm-lock.yaml": "x\n", "Cargo.lock": "x\n", "image.png": "png",
+  };
+  try {
+    for (const dir of ["roles/traefik/tasks", "jobs", "templates", "docker"]) mkdirSync(join(root, dir), { recursive: true });
+    writeDocs(root, config);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+    git("init", "--quiet", "--template="); git("add", ".");
+    git("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "-c", "commit.gpgSign=false", "commit", "-qm", "fixture");
+    const files = await readRepositoryTree(join(root, ".git"), DEFAULT_LIMITS, []);
+    expect(files.map(f => f.path).sort()).toEqual([
+      "Dockerfile", "Makefile", "README.md", "app.ini", "docker/Dockerfile.prod", "inventory.yml", "jobs/web.nomad", "main.tf", "packer.pkr.hcl",
+      "prod.tfvars", "pyproject.toml", "roles/traefik/tasks/main.yaml", "settings.json", "templates/app.conf.j2",
+    ]);
+    const yaml = files.find(f => f.path === "roles/traefik/tasks/main.yaml")!;
+    expect(yaml.kind).toBe("code");
+    expect(normalize(new TextDecoder().decode(yaml.bytes), yaml.kind).markdown).toBe(task);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

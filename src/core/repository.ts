@@ -8,6 +8,10 @@ import type { CollectLog, CrawlLimits, RawDoc } from "./collect.ts";
 
 const exec = promisify(execFile);
 const codeFile = /\.(?:[cm]?[jt]sx?|pyi?|rb|rs|go|java|kt[s]?|swift|[ch](?:pp|xx)?|cc|cs|fs|scala|php|lua|sh|bash|zsh|sql|vue|svelte|css|scss|dart|exs?|erl|hs|ml|zig|m|mm)$/i;
+// Infrastructure repositories keep their facts in configuration, not prose.
+const configFile = /\.(?:ya?ml|tf|tfvars|hcl|nomad|j2|jinja2?|tpl|tmpl|toml|ini|cfg|conf|json5?|jsonc|xml|properties|proto|graphql|rego|cue|nix|ps1|groovy|gradle)$|(?:^|\/)(?:Dockerfile|Containerfile)(?:\.[^/]+)?$|(?:^|\/)(?:Makefile|Caddyfile|Vagrantfile|Jenkinsfile|Justfile|Procfile|Tiltfile)$/i;
+// Generated and large: they would crowd out real configuration within the collection limits.
+const lockFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|composer\.lock|[^/]+\.lock|go\.sum)$/i;
 
 export function repositoryUrl(input: string): string {
   const u = URL.canParse(input) ? new URL(input) : null;
@@ -84,7 +88,7 @@ export async function readRepositoryTree(repo: string, limits: CrawlLimits, igno
       if (!match) continue;
       const [, oid, length, path] = match;
       if (!path || path.split("/").some(p => p.startsWith(".") || ["node_modules", "vendor", "dist", "build", "graphify-out"].includes(p)) || ignore.some(r => r.test(path))) continue;
-      const kind = kindFromPath(path) ?? (codeFile.test(path) ? "code" : /(?:^|\/)readme$/i.test(path) ? "markdown" : null);
+      const kind = kindFromPath(path) ?? (lockFile.test(path) ? null : codeFile.test(path) || configFile.test(path) ? "code" : /(?:^|\/)readme$/i.test(path) ? "markdown" : null);
       const size = Number(length);
       if (!kind || !size || size > limits.maxBytesPerPage) continue;
       if (total + size > limits.maxTotalBytes || docs.length >= limits.maxPages * 40) throw new Error("repository exceeds collection limits");
