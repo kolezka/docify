@@ -218,8 +218,8 @@ type Context =
   | { foreign: true; root: string; names: string[]; starts: number[]; count: Map<string, number> }
   | { foreign: false; ip: string };
 
-// Cuts closed chrome elements, nested ones included. A one-pass tag scanner: quoted attribute
-// values and comments are skipped, so "<nav>" inside them is not a tag. An element that is never
+// Cuts closed chrome elements, nested ones included, and comments. A one-pass tag scanner: quoted
+// attribute values and comments are skipped, so "<nav>" inside them is not a tag. An element that is never
 // closed is kept, as it was before chrome was cut, so a stray tag cannot drop the rest of the page.
 function stripChrome(html: string): string {
   // Kept in source order: a new cut either follows every earlier one or contains it.
@@ -263,6 +263,8 @@ function stripChrome(html: string): string {
     if (html.startsWith("<!--", lt)) {
       // From lt + 2: "<!-->" and "<!--->" are whole (empty) comments.
       const end = find("--", /-->/g, lt + 2);
+      // Commented-out markup ("<!-- <a href=...> -->", IE conditional comments) links to nothing.
+      if (end) cut(lt, end.index + 3);
       i = end ? end.index + 3 : lt + 4;
       continue;
     }
