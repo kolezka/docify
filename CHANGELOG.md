@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+### Features
+
+- feat: stage parsed code for Graphify by real directory
+- feat: add exact grep and revision-bound navigation for prepared sources
+
+### Fixes
+
+- fix: drop HTML comment text before the href scan
+- fix: end a nested quoted fence where its quote ends
+- fix: match a quoted fence closer at the opener's quote depth
+- fix: close a quoted fence inside a nested quote
+- fix: follow list fences and MathML encodings in link extraction
+- fix: close review gaps in link extraction and chrome removal
+- fix: index configuration files in git repository sources
+- fix: harden link extraction for graph edges
+
 ## 0.3.0 (2026-12-01)
 
 ### Features
