@@ -13,6 +13,7 @@ import { graphView } from "../core/graph-view.ts";
 import { grepHosted } from "../core/grep-hosted.ts";
 import { summarizeSource } from "../core/summary.ts";
 import { exportStore, importStore } from "../core/backup.ts";
+import { exportSourceMarkdown } from "../core/source-export.ts";
 import { compressSnapshots } from "../core/compress-snapshots.ts";
 import { readSnapshotFile } from "../core/snapshot-file.ts";
 import { LogReadError } from "../core/logs.ts";
@@ -24,7 +25,8 @@ import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
 import { launchPrepare } from "./prepare-worker.ts";
 
-const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500 };
+const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500 };
+const GRAPH_OPTION = { "0": false, "1": true, auto: "auto" } as const;
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
 
@@ -613,6 +615,21 @@ export function createApi(deps: ApiDeps) {
   member(
     { method: "get", path: "/api/sources/{id}/graph", tags: ["Sources"], summary: "Read the knowledge graph", request: { params: s.SourceIdParam }, responses: { 200: s.json(s.GraphView, "Graph of the active generation"), ...s.errors(404) } },
     (c) => json(graphView(docify, sourceId(c))),
+  );
+  member(
+    {
+      method: "get",
+      path: "/api/sources/{id}/export",
+      tags: ["Sources"],
+      summary: "Download the source as Markdown",
+      description: "A gzipped tar of the active generation's normalized Markdown with a manifest.json. `graph=1` adds graph.json, the knowledge graph as `/api/sources/{id}/graph` returns it, and answers 409 when the generation has no graph; `graph=auto` adds it only when there is one.",
+      request: { params: s.SourceIdParam, query: s.SourceExportQuery },
+      responses: { 200: { description: "Markdown archive", content: { "application/gzip": { schema: z.string().openapi({ format: "binary" }) } } }, ...s.errors(404, 409) },
+    },
+    async (c) => {
+      const { bytes, filename } = await exportSourceMarkdown(docify, sourceId(c), { graph: GRAPH_OPTION[valid(c, "query", s.SourceExportQuery).graph ?? "0"] });
+      return new Response(bytes, { headers: { "content-type": "application/gzip", "content-disposition": `attachment; filename="${filename}"`, "x-content-type-options": "nosniff", "cache-control": "no-store" } });
+    },
   );
   member(
     {

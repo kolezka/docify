@@ -67,20 +67,27 @@ export async function downloadArtifact(path: string, name: string): Promise<void
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-// The whole store as a .tar.gz, saved through a temporary link.
-export async function downloadBackup(): Promise<string> {
-  const res = await fetch("/api/export", { headers: { "x-docify-token": token } });
+// Saves a download under the name the server sends, through a temporary link.
+async function downloadNamed(path: string, fallback: string): Promise<string> {
+  const res = await fetch(path, { headers: { "x-docify-token": token } });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     throw new ApiError(data?.code ?? String(res.status), data?.error ?? res.statusText);
   }
-  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "docify-backup.tar.gz";
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallback;
   const url = URL.createObjectURL(await res.blob());
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
   return name;
 }
+
+// The whole store as a .tar.gz.
+export const downloadBackup = (): Promise<string> => downloadNamed("/api/export", "docify-backup.tar.gz");
+
+// One source's Markdown as a .tar.gz, with graph.json when the generation has a graph.
+export const downloadSource = (id: string): Promise<string> =>
+  downloadNamed(`/api/sources/${encodeURIComponent(id)}/export?graph=auto`, `${id}.tar.gz`);
 
 export async function uploadBackup(file: File, opts: { force: boolean; keepConfig: boolean }): Promise<ImportResult> {
   const q = new URLSearchParams({ force: opts.force ? "1" : "0", keepConfig: opts.keepConfig ? "1" : "0" });

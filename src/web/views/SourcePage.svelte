@@ -9,7 +9,7 @@
   import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import SourceTree from "../components/SourceTree.svelte";
   import Toolbar from "../components/Toolbar.svelte";
-  import { api, ApiError, downloadArtifact, errorText, type SourceInfo } from "../lib/api.ts";
+  import { api, ApiError, downloadArtifact, downloadSource, errorText, type SourceInfo } from "../lib/api.ts";
   import { ago, fraction, graphCoverage } from "../lib/format.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { cancelMessage, cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
@@ -103,6 +103,7 @@
   const stat = (key: string): number | null => (typeof g?.stats[key] === "number" ? (g.stats[key] as number) : null);
   const graphMissing = $derived(Array.isArray(g?.stats.graphMissing) ? (g.stats.graphMissing as string[]) : []);
   const graphIgnored = $derived(typeof g?.stats.graphIgnored === "number" ? g.stats.graphIgnored : 0);
+  const hasGraph = $derived(g?.graphStatus === "ok" || g?.graphStatus === "partial");
   const artifacts = $derived(Array.isArray(g?.stats.artifacts) ? (g.stats.artifacts as string[]) : []);
   // With a per-source crawler the global one is not known here, so the option then reads just "Global default".
   const globalCrawlerLabel = $derived(
@@ -338,6 +339,20 @@
       await downloadArtifact(`${path}/artifacts/${kind}`, kind === "screenshot" ? "screenshot.png" : "page.pdf");
     } catch (err) {
       error = errorText(err);
+    }
+  }
+
+  let exporting = $state(false);
+  async function saveSource() {
+    if (!s) return;
+    error = "";
+    exporting = true;
+    try {
+      await downloadSource(s.id);
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      exporting = false;
     }
   }
 
@@ -818,9 +833,25 @@
         </Group>
       {/if}
 
-      {#if session.admin}
+      {#if g}
       <Group
         class="mt-7"
+        hint={hasGraph
+          ? "A .tar.gz with this generation's Markdown, a manifest.json and graph.json, for agents that work from local files."
+          : "A .tar.gz with this generation's Markdown and a manifest.json. This generation has no graph."}
+      >
+        <button
+          type="button"
+          class="flex min-h-10 w-full items-center justify-center px-3.5 text-[13px] font-medium text-accent-text hover:bg-fill/40 disabled:opacity-50"
+          disabled={exporting}
+          onclick={saveSource}>{exporting ? "Preparing…" : "Download Source"}</button
+        >
+      </Group>
+      {/if}
+
+      {#if session.admin}
+      <Group
+        class={g ? "mt-3" : "mt-7"}
         hint={preparing
           ? "Cancel the running preparation before removing this source."
           : `Removing deletes every generation and snapshot of ${s.id} from the store. It cannot be undone.`}
