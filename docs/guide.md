@@ -372,7 +372,7 @@ docify export-source react@19                       # writes react@19-<generatio
 docify export-source react@19 react.tar.gz --with-graph   # adds graph.json; --force overwrites
 ```
 
-The archive holds the normalized Markdown of the active generation under `<source>/docs/`, keeping the document paths, and a `manifest.json` with the source, generation and each document's path, URL and title. `--with-graph` adds `graph.json`, the same nodes, edges and groups the Graph tab shows; it is refused when the generation has no graph. The web UI offers the same in the source's Download group, and the API at `GET /api/sources/{id}/export?graph=1`. It is a read: nothing in the store changes, and it is not a backup (use `docify export` for that).
+The archive holds the normalized Markdown of the active generation under `<source>/docs/`, keeping the document paths, and a `manifest.json` with the source, generation and each document's path, URL and title. `--with-graph` adds `graph.json`, the same nodes, edges and groups the Graph tab shows; it is refused when the generation has no graph. The web UI's Download Source button, above Remove Source, saves the same archive and adds `graph.json` whenever the generation has a graph, so an agent can work from the files locally. The API is `GET /api/sources/{id}/export`: `graph=1` requires the graph, `graph=auto` adds it when present. It is a read: nothing in the store changes, and it is not a backup (use `docify export` for that).
 
 ## Backup and moving to another machine
 

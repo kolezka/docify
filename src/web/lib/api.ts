@@ -85,9 +85,9 @@ async function downloadNamed(path: string, fallback: string): Promise<string> {
 // The whole store as a .tar.gz.
 export const downloadBackup = (): Promise<string> => downloadNamed("/api/export", "docify-backup.tar.gz");
 
-// One source's Markdown as a .tar.gz, with the graph when asked.
-export const downloadSourceMarkdown = (id: string, graph: boolean): Promise<string> =>
-  downloadNamed(`/api/sources/${encodeURIComponent(id)}/export${graph ? "?graph=1" : ""}`, `${id}.tar.gz`);
+// One source's Markdown as a .tar.gz, with graph.json when the generation has a graph.
+export const downloadSource = (id: string): Promise<string> =>
+  downloadNamed(`/api/sources/${encodeURIComponent(id)}/export?graph=auto`, `${id}.tar.gz`);
 
 export async function uploadBackup(file: File, opts: { force: boolean; keepConfig: boolean }): Promise<ImportResult> {
   const q = new URLSearchParams({ force: opts.force ? "1" : "0", keepConfig: opts.keepConfig ? "1" : "0" });

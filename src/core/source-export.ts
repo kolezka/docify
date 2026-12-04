@@ -53,7 +53,7 @@ function markdownNames(rels: string[]): string[] {
   });
 }
 
-export async function exportSourceMarkdown(docify: Docify, sourceId: string, options: { graph?: boolean } = {}): Promise<SourceExportResult> {
+export async function exportSourceMarkdown(docify: Docify, sourceId: string, options: { graph?: boolean | "auto" } = {}): Promise<SourceExportResult> {
   // One read transaction, so the documents and the graph come from the same generation.
   const { source, gen, docs, graph } = docify.db.transaction(() => {
     const source = docify.requireSource(sourceId);
@@ -63,10 +63,10 @@ export async function exportSourceMarkdown(docify: Docify, sourceId: string, opt
       .query<DocRow, [number]>("SELECT path, url, title, normalized_file, normalized_sha256 FROM documents WHERE generation_id = ? ORDER BY path")
       .all(gen.id);
     let graph = null;
-    if (options.graph) {
-      if (gen.graph_status !== "ok" && gen.graph_status !== "partial") throw new DocifyError("graph_unavailable", `${sourceId} has no graph in generation ${gen.id}; prepare it with the graph first`);
-      graph = graphView(docify, sourceId);
-    }
+    const hasGraph = gen.graph_status === "ok" || gen.graph_status === "partial";
+    // "auto" takes the graph when there is one; true refuses a generation without it.
+    if (options.graph === true && !hasGraph) throw new DocifyError("graph_unavailable", `${sourceId} has no graph in generation ${gen.id}; prepare it with the graph first`);
+    if (options.graph && hasGraph) graph = graphView(docify, sourceId);
     return { source, gen, docs, graph };
   })();
 

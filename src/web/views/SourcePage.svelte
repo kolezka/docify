@@ -4,13 +4,12 @@
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
   import Row from "../components/Row.svelte";
-  import Switch from "../components/Switch.svelte";
   import StatusChip from "../components/StatusChip.svelte";
   import StatusIcon from "../components/StatusIcon.svelte";
   import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import SourceTree from "../components/SourceTree.svelte";
   import Toolbar from "../components/Toolbar.svelte";
-  import { api, ApiError, downloadArtifact, downloadSourceMarkdown, errorText, type SourceInfo } from "../lib/api.ts";
+  import { api, ApiError, downloadArtifact, downloadSource, errorText, type SourceInfo } from "../lib/api.ts";
   import { ago, fraction, graphCoverage } from "../lib/format.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { cancelMessage, cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
@@ -343,14 +342,13 @@
     }
   }
 
-  let exportGraph = $state(false);
   let exporting = $state(false);
-  async function saveMarkdown() {
+  async function saveSource() {
     if (!s) return;
     error = "";
     exporting = true;
     try {
-      await downloadSourceMarkdown(s.id, exportGraph && hasGraph);
+      await downloadSource(s.id);
     } catch (err) {
       error = errorText(err);
     } finally {
@@ -824,17 +822,6 @@
         </Group>
       {/if}
 
-      {#if g}
-        <Group title="Download" hint="A .tar.gz of this generation's Markdown with a manifest.json. The graph adds graph.json.">
-          <Row label="Include graph" sub={hasGraph ? undefined : "This generation has no graph"}>
-            <Switch bind:checked={exportGraph} label="Include graph" hideLabel disabled={!hasGraph} />
-          </Row>
-          <Row label="Markdown archive">
-            <button type="button" class={button({ size: "xs" })} disabled={exporting} onclick={saveMarkdown}>{exporting ? "Preparing…" : "Download"}</button>
-          </Row>
-        </Group>
-      {/if}
-
       {#if artifacts.includes("screenshot") || artifacts.includes("pdf")}
         <Group title="Artifacts">
           {#if artifacts.includes("screenshot")}
@@ -846,9 +833,25 @@
         </Group>
       {/if}
 
-      {#if session.admin}
+      {#if g}
       <Group
         class="mt-7"
+        hint={hasGraph
+          ? "A .tar.gz with this generation's Markdown, a manifest.json and graph.json, for agents that work from local files."
+          : "A .tar.gz with this generation's Markdown and a manifest.json. This generation has no graph."}
+      >
+        <button
+          type="button"
+          class="flex min-h-10 w-full items-center justify-center px-3.5 text-[13px] font-medium text-accent-text hover:bg-fill/40 disabled:opacity-50"
+          disabled={exporting}
+          onclick={saveSource}>{exporting ? "Preparing…" : "Download Source"}</button
+        >
+      </Group>
+      {/if}
+
+      {#if session.admin}
+      <Group
+        class={g ? "mt-3" : "mt-7"}
         hint={preparing
           ? "Cancel the running preparation before removing this source."
           : `Removing deletes every generation and snapshot of ${s.id} from the store. It cannot be undone.`}

@@ -85,6 +85,17 @@ test("adds graph.json from the same generation when asked", async () => {
   expect(filename).toBe(`lib@1-${manifest.generation}-graph.tar.gz`);
 });
 
+test("graph auto adds graph.json only when the generation has a graph", async () => {
+  const withGraph = await exportSourceMarkdown(d, "lib@1", { graph: "auto" });
+  expect((await unpack(withGraph.bytes)).has("lib@1/graph.json")).toBe(true);
+  expect(withGraph.manifest.graph).toEqual({ included: true, status: "ok", file: "graph.json" });
+  const without = await exportSourceMarkdown(d, "nograph@1", { graph: "auto" });
+  const files = await unpack(without.bytes);
+  expect(files.has("nograph@1/graph.json")).toBe(false);
+  expect(files.has("nograph@1/docs/a.md")).toBe(true);
+  expect(without.manifest.graph.included).toBe(false);
+});
+
 test("refuses a graph the generation does not have, and a source that is not prepared", async () => {
   const graphless = await exportSourceMarkdown(d, "nograph@1");
   expect((await unpack(graphless.bytes)).has("nograph@1/docs/a.md")).toBe(true);
@@ -128,6 +139,12 @@ test("GET /api/sources/:id/export serves the archive and maps refusals to 409", 
     const refused = await fetch(`${base}/api/sources/nograph@1/export?graph=1`, { headers });
     expect(refused.status).toBe(409);
     expect(((await refused.json()) as { code: string }).code).toBe("graph_unavailable");
+    const auto = await fetch(`${base}/api/sources/nograph@1/export?graph=auto`, { headers });
+    expect(auto.status).toBe(200);
+    expect((await unpack(new Uint8Array(await auto.arrayBuffer()))).has("nograph@1/docs/a.md")).toBe(true);
+    const autoGraph = await fetch(`${base}/api/sources/lib@1/export?graph=auto`, { headers });
+    expect((await unpack(new Uint8Array(await autoGraph.arrayBuffer()))).has("lib@1/graph.json")).toBe(true);
+    expect((await fetch(`${base}/api/sources/lib@1/export?graph=yes`, { headers })).status).toBe(400);
     expect((await fetch(`${base}/api/sources/empty@1/export`, { headers })).status).toBe(409);
     expect((await fetch(`${base}/api/sources/lib@1/export`)).status).toBe(401);
   } finally {

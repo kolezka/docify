@@ -310,7 +310,7 @@ export const ImportQuery = z.object({
   keepConfig: z.enum(["0", "1"]).optional().openapi({ description: "1 keeps this server's config.json" }),
 });
 export const SourceExportQuery = z.object({
-  graph: z.enum(["0", "1"]).optional().openapi({ description: "1 adds graph.json with the knowledge graph" }),
+  graph: z.enum(["0", "1", "auto"]).optional().openapi({ description: "1 adds graph.json with the knowledge graph (409 without one); auto adds it when the generation has one" }),
 });
 export const ArtifactParams = z.object({
   id: SourceIdParam.shape.id,
