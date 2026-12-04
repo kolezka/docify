@@ -12,7 +12,7 @@ bun link                 # puts `docify` on PATH (~/.bun/bin)
 docify setup             # pinned Graphify into ~/.config/docify/graphify-venv, embedding model into ~/.config/docify/models
 ```
 
-`setup` is the only command that downloads models. The Graphify runtime includes its tree-sitter parsers for Terraform, SQL, OCaml, Erlang, R, Solidity, Pascal, Common Lisp, VB.NET, DM and Robot Framework, so code in those languages is parsed, not sent to the model. After an upgrade, run `docify setup` again to install new parsers; files whose parser is missing add nothing to the graph. YAML, JSON and other config files go to the model as text. The store lives in `~/.config/docify` (override with `DOCIFY_HOME`), outside any plugin directory.
+`setup` is the only command that downloads models. The Graphify runtime includes its tree-sitter parsers for Terraform, SQL, OCaml, Erlang, R, Solidity, Pascal, Common Lisp, DM and Robot Framework, so code in those languages is parsed, not sent to the model. After an upgrade, run `docify setup` again to install new parsers; files whose parser is missing add nothing to the graph. YAML, JSON and other config files go to the model as text. The store lives in `~/.config/docify` (override with `DOCIFY_HOME`), outside any plugin directory.
 
 Older versions kept the store in `~/.cache/docify`. Docify keeps using it while `~/.config/docify` does not exist. To move it, first make sure every `docify` you run is this version (an older one would create a new empty store at the old path), stop `docify serve` and agent sessions running `docify mcp`, then:
 

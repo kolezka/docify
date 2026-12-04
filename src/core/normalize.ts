@@ -22,7 +22,7 @@ export function kindFromPath(path: string): DocKind | null {
   return null;
 }
 
-const codeFile = /\.(?:[cm]?[jt]sx?|pyi?|rb|rs|go|java|kt[s]?|swift|[ch](?:pp|xx)?|cc|cs|fs|scala|php|lua|sh|bash|zsh|sql|vue|svelte|css|scss|dart|exs?|erl|hs|ml|zig|m|mm|jl|r|sol|astro|pas|dpr|f|f90|f95|f03|f08|v|sv|svh|rake|mli|hrl|psm1|psd1|cu|cuh|luau|robot|lisp|cl|razor|cshtml)$/i;
+const codeFile = /\.(?:[cm]?[jt]sx?|pyi?|rb|rs|go|java|kt[s]?|swift|[ch](?:pp|xx)?|cc|cs|fs|scala|php|lua|sh|bash|zsh|sql|vue|svelte|css|scss|dart|exs?|erl|hs|ml|zig|m|mm|jl|r|sol|astro|pas|dpr|f90|f95|f03|f08|sv|svh|rake|mli|hrl|psm1|psd1|cu|cuh|luau|robot|lisp|razor|cshtml)$/i;
 // Infrastructure repositories keep their facts in configuration, not prose.
 const configFile = /\.(?:ya?ml|tf|tfvars|hcl|nomad|j2|jinja2?|tpl|tmpl|toml|ini|cfg|conf|json5?|jsonc|xml|properties|proto|graphql|rego|cue|nix|ps1|groovy|gradle)$|(?:^|\/)(?:Dockerfile|Containerfile)(?:\.[^/]+)?$|(?:^|\/)(?:Makefile|Caddyfile|Vagrantfile|Jenkinsfile|Justfile|Procfile|Tiltfile)$/i;
 // Generated and large: they would crowd out real configuration within the collection limits.

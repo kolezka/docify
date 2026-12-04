@@ -49,7 +49,7 @@ export class GraphProviderError extends Error {}
 // Code Graphify parses itself (tree-sitter, no model) keeps its extension, in a folder per real
 // directory: one flat folder made every Terraform file one module. Other code goes to the model.
 // Extensions Graphify 0.9.70 parses with tree-sitter, given the extras in tools/graphify/pyproject.toml.
-const astCode = /\.(?:py|[cm]?[jt]sx?|rb|rake|rs|go|java|kts?|swift|[ch](?:pp)?|cc|cxx|cu|cuh|cs|razor|cshtml|scala|php|lua|luau|sh|bash|sql|vue|svelte|astro|dart|exs?|erl|hrl|zig|mm?|mli?|tf|tfvars|hcl|ps1|psm1|psd1|groovy|gradle|jl|r|sol|pas|dpr|f|f90|f95|f03|f08|v|sv|svh|robot|lisp|cl)$/i;
+const astCode = /\.(?:py|[cm]?[jt]sx?|rb|rake|rs|go|java|kts?|swift|[ch](?:pp)?|cc|cxx|cu|cuh|cs|razor|cshtml|scala|php|lua|luau|sh|bash|sql|vue|svelte|astro|dart|exs?|erl|hrl|zig|mm?|mli?|tf|tfvars|hcl|ps1|psm1|psd1|groovy|gradle|jl|r|sol|pas|dpr|f90|f95|f03|f08|sv|svh|robot|lisp)$/i;
 export function stagedName(path: string, kind?: string): string {
   const name = `doc${sha256(path).slice(0, 12)}`;
   const ext = kind === "code" ? astCode.exec(path)?.[0].toLowerCase() : undefined;

@@ -54,6 +54,8 @@ test("collectLocal adds code and config files only when includeCode is on, and s
 
 test("repositoryKind classifies the extra Graphify languages as code", () => {
   expect(repositoryKind("contracts/x.sol")).toBe("code");
+  // Short extensions with several meanings (Coq, OpenCL, Forth) are left out.
+  for (const p of ["proofs/x.v", "kernels/x.cl", "words/x.f"]) expect(repositoryKind(p)).toBeNull();
   expect(repositoryKind("stats/y.r")).toBe("code");
   expect(repositoryKind("src/z.f90")).toBe("code");
   expect(repositoryKind("notes.txt")).toBeNull();
