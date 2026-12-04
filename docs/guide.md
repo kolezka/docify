@@ -12,7 +12,7 @@ bun link                 # puts `docify` on PATH (~/.bun/bin)
 docify setup             # pinned Graphify into ~/.config/docify/graphify-venv, embedding model into ~/.config/docify/models
 ```
 
-`setup` is the only command that downloads models. The store lives in `~/.config/docify` (override with `DOCIFY_HOME`), outside any plugin directory.
+`setup` is the only command that downloads models. The Graphify runtime includes its tree-sitter parsers for Terraform, SQL, OCaml, Erlang, R, Solidity, Pascal, Common Lisp, VB.NET, DM and Robot Framework, so code in those languages is parsed, not sent to the model. After an upgrade, run `docify setup` again to install new parsers; files whose parser is missing add nothing to the graph. YAML, JSON and other config files go to the model as text. The store lives in `~/.config/docify` (override with `DOCIFY_HOME`), outside any plugin directory.
 
 Older versions kept the store in `~/.cache/docify`. Docify keeps using it while `~/.config/docify` does not exist. To move it, first make sure every `docify` you run is this version (an older one would create a new empty store at the old path), stop `docify serve` and agent sessions running `docify mcp`, then:
 
@@ -372,7 +372,13 @@ docify export-source react@19                       # writes react@19-<generatio
 docify export-source react@19 react.tar.gz --with-graph   # adds graph.json; --force overwrites
 ```
 
-The archive holds the normalized Markdown of the active generation under `<source>/docs/`, keeping the document paths, and a `manifest.json` with the source, generation and each document's path, URL and title. `--with-graph` adds `graph.json`, the same nodes, edges and groups the Graph tab shows; it is refused when the generation has no graph. The web UI's Download Source button, above Remove Source, saves the same archive and adds `graph.json` whenever the generation has a graph, so an agent can work from the files locally. The API is `GET /api/sources/{id}/export`: `graph=1` requires the graph, `graph=auto` adds it when present. It is a read: nothing in the store changes, and it is not a backup (use `docify export` for that).
+The archive holds the normalized Markdown of the active generation under `<source>/docs/`, keeping the document paths, and a `manifest.json` with the source, generation and each document's path, URL and title. It also holds `index.md` and, when the generation has a graph, `wiki/` (see Index files below). `--with-graph` adds `graph.json`, the same nodes, edges and groups the Graph tab shows; it is refused when the generation has no graph. The web UI's Download Source button, above Remove Source, saves the same archive and adds `graph.json` whenever the generation has a graph, so an agent can work from the files locally. The API is `GET /api/sources/{id}/export`: `graph=1` requires the graph, `graph=auto` adds it when present. It is a read: nothing in the store changes, and it is not a backup (use `docify export` for that).
+
+### Index files
+
+Every prepare writes `index.md` into the generation's snapshot directory (`snapshots/<source>/<generation>/`): each document by path with its title, kind and line count, and its heading outline with line ranges and the first passage id under each heading, so an agent can open a section with `docs_read` or `docs_open`. It comes from the database alone and needs no model.
+
+When the generation has a graph, Docify also asks Graphify for its wiki and stores it in `wiki/` next to `index.md`: `wiki/index.md` lists the graph's communities and most connected nodes, with one article per community and per such node. The communities are found on a copy of the graph without a model, so they are named `Community N`. Staged file names are replaced with the real document paths. If building the wiki fails, the generation still activates without it and the source log says why. Sources prepared before this version get both files on their next prepare.
 
 ## Backup and moving to another machine
 

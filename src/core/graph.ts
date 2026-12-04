@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DocifyConfig, GraphProviderConfig } from "./config.ts";
 import { sha256 } from "./hash.ts";
@@ -36,6 +36,9 @@ export interface GraphRunResult {
   log: string;
   // Graphify's own lines saying the extraction is incomplete; empty when it is complete.
   incomplete: string[];
+  // Graphify's wiki of the graph (file name -> Markdown, staged names shown as real paths), or why it is missing.
+  wiki?: Map<string, string>;
+  wikiError?: string;
 }
 
 export class GraphProviderError extends Error {}
@@ -45,7 +48,8 @@ export class GraphProviderError extends Error {}
 // as "d_<hash>.md" in source_file and Graphify then dropped those nodes as out of scope.
 // Code Graphify parses itself (tree-sitter, no model) keeps its extension, in a folder per real
 // directory: one flat folder made every Terraform file one module. Other code goes to the model.
-const astCode = /\.(?:py|[cm]?[jt]sx?|rb|rs|go|java|kts?|swift|[ch](?:pp)?|cc|cxx|cs|scala|php|lua|sh|bash|sql|vue|svelte|dart|exs?|erl|zig|mm?|ml|tf|tfvars|hcl|ps1|groovy|gradle)$/i;
+// Extensions Graphify 0.9.70 parses with tree-sitter, given the extras in tools/graphify/pyproject.toml.
+const astCode = /\.(?:py|[cm]?[jt]sx?|rb|rake|rs|go|java|kts?|swift|[ch](?:pp)?|cc|cxx|cu|cuh|cs|razor|cshtml|scala|php|lua|luau|sh|bash|sql|vue|svelte|astro|dart|exs?|erl|hrl|zig|mm?|mli?|tf|tfvars|hcl|ps1|psm1|psd1|groovy|gradle|jl|r|sol|pas|dpr|f|f90|f95|f03|f08|v|sv|svh|robot|lisp|cl)$/i;
 export function stagedName(path: string, kind?: string): string {
   const name = `doc${sha256(path).slice(0, 12)}`;
   const ext = kind === "code" ? astCode.exec(path)?.[0].toLowerCase() : undefined;
@@ -54,7 +58,7 @@ export function stagedName(path: string, kind?: string): string {
 
 // Graphify names file and module nodes after the staged names; show the real paths instead.
 export function unstageLabel(label: string, fileToPath: Map<string, string>): string {
-  return label.replace(/\bdoc[0-9a-f]{12}\.[a-z]+\b/g, (f) => fileToPath.get(f) ?? f).replace(/\bd[0-9a-f]{12}\b/g, (d) => {
+  return label.replace(/\bdoc[0-9a-f]{12}\.[a-z0-9]+\b/g, (f) => fileToPath.get(f) ?? f).replace(/\bd[0-9a-f]{12}\b/g, (d) => {
     for (const p of fileToPath.values()) if (`d${sha256(dirname(p)).slice(0, 12)}` === d) return dirname(p);
     return d;
   });
@@ -241,6 +245,14 @@ export async function runGraphify(
   const parsed = JSON.parse(graphJsonText) as GraphJson & { edges?: GraphEdge[] };
   const graph: GraphJson = { ...parsed, links: parsed.links ?? parsed.edges ?? [] };
   if (!Array.isArray(graph.nodes)) throw new GraphProviderError("graph.json has no nodes array");
+  let wiki: Map<string, string> | undefined;
+  let wikiError: string | undefined;
+  try {
+    wiki = await buildGraphWiki(config, work, graphJsonText, fileToPath, signal);
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    wikiError = e instanceof Error ? e.message : String(e);
+  }
   const tokens = /tokens:\s*([\d,]+)\s*in\s*\/\s*([\d,]+)\s*out(?:,\s*est\. cost[^:]*:\s*(\S+))?/.exec(log);
   return {
     graph,
@@ -253,7 +265,41 @@ export async function runGraphify(
     costEstimate: tokens?.[3] ?? null,
     log,
     incomplete,
+    wiki,
+    wikiError,
   };
+}
+
+// Staged names in running text, outside Markdown link targets so the wiki's own links keep working.
+// A staged folder and file together ("d<hash>/doc<hash>.tf") become the one real path.
+export function unstageText(markdown: string, fileToPath: Map<string, string>): string {
+  return markdown
+    .split(/(\]\([^)]*\))/)
+    .map((part, i) => (i % 2 ? part : unstageLabel(part.replace(/\bd[0-9a-f]{12}\/(doc[0-9a-f]{12}\.[a-z0-9]+)\b/g, "$1"), fileToPath)))
+    .join("");
+}
+
+// Clusters a copy of the extracted graph without a model (--no-label) and has Graphify write its
+// wiki from it. The copy keeps the extraction's graph.json and cache unclustered.
+export async function buildGraphWiki(config: DocifyConfig, work: string, graphJsonText: string, fileToPath: Map<string, string>, signal?: AbortSignal): Promise<Map<string, string>> {
+  const dir = join(work, "wiki-build");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(join(dir, "graphify-out"), { recursive: true });
+  writeFileSync(join(dir, "graphify-out", "graph.json"), graphJsonText);
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "", LANG: "en_US.UTF-8", PYTHONUNBUFFERED: "1" };
+  for (const args of [["cluster-only", dir, "--no-viz", "--no-label"], ["export", "wiki", "--graph", join(dir, "graphify-out", "graph.json")]]) {
+    const proc = Bun.spawn([config.graphifyBin, ...args], { env, cwd: dir, stdout: "pipe", stderr: "pipe", signal, timeout: 300_000 });
+    const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    if (code !== 0) throw new GraphProviderError(`graphify ${args[0]} exited ${code}: ${(out + err).trim().split("\n").slice(-4).join("\n")}`);
+  }
+  const wikiDir = join(dir, "graphify-out", "wiki");
+  if (!existsSync(join(wikiDir, "index.md"))) throw new GraphProviderError("graphify export wiki wrote no index.md");
+  const wiki = new Map<string, string>();
+  for (const name of (readdirSync(wikiDir) as string[]).sort()) {
+    if (name.endsWith(".md")) wiki.set(name, unstageText(readFileSync(join(wikiDir, name), "utf8"), fileToPath));
+  }
+  rmSync(dir, { recursive: true, force: true });
+  return wiki;
 }
 
 // Terms that should appear in a passage that supports a node.

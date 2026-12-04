@@ -14,6 +14,7 @@ import { readSnapshotFile, snapshotRel, writeSnapshotFile } from "./snapshot-fil
 import { embedTexts, embeddingIdentity } from "./embed.ts";
 import { crawl4aiFetcher } from "./crawl4ai.ts";
 import { browserlessFetcher } from "./browserless.ts";
+import { INDEX_FILE, WIKI_DIR, buildSourceIndex } from "./source-index.ts";
 import { groundingTerms, runGraphify, stagedName, unstageLabel, type GraphRunResult } from "./graph.ts";
 import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } from "./links.ts";
 import type { DocKind } from "./normalize.ts";
@@ -280,7 +281,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 8;
+export const PIPELINE_VERSION = 9;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
@@ -1045,6 +1046,7 @@ export class Docify {
     const graphIgnorePatterns = validateIgnorePatterns(sourceOpts.graphIgnore ?? [], "graphIgnore");
     let graphStatus = "skipped";
     let graphStats: Record<string, unknown> = {};
+    let wiki: Map<string, string> | undefined;
     const graphDocs = c.docs.filter((d) => !graphIgnore.some((pattern) => pattern.test(d.path)));
     const graphIgnored = c.docs.length - graphDocs.length;
     if (c.graphEnabled && graphIgnored) {
@@ -1065,6 +1067,8 @@ export class Docify {
       const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, kind: d.kind, markdown: d.kind === "code" ? d.markdown : rewriteLinksForGraph(d, d.markdown, resolver, staged) })), opts.signal, opts.force,
         (stream, text) => this.logs.append(sourceId, text, stream, /\b(error|failed|traceback)\b/i.test(text) ? "error" : /\bwarn(?:ing)?\b/i.test(text) ? "warn" : "info"));
       writeFileSync(join(snapshotDir, "graph.json"), result.graphJsonText);
+      wiki = result.wiki;
+      if (result.wikiError) this.logs.append(sourceId, `No graph wiki for this generation: ${result.wikiError}`, "system", "warn");
       // Only documents sent to the graph can be missing from it.
       graphStats = this.importGraph(genId, result, graphDocs, linkGraph);
       if (graphStats.graphDropped) this.logs.append(sourceId, `Skipped ${graphStats.graphDropped} malformed graph records (no usable id, label or relation)`, "system", "warn");
@@ -1079,6 +1083,16 @@ export class Docify {
       throw new DocifyError("invalid_generation", "graph extraction produced no nodes grounded in passages");
     }
     const stats = { ...c.base, ...graphStats, ...(c.graphEnabled && graphIgnorePatterns.length ? { graphIgnore: graphIgnorePatterns, graphIgnored } : {}) };
+    // Index files sit in the snapshot, so they are backed up and pruned with their generation.
+    const source = this.requireSource(sourceId);
+    writeFileSync(join(snapshotDir, INDEX_FILE), buildSourceIndex(this.db, {
+      sourceId, library: source.library, version: source.version, generation: genId, downloadedAt: c.downloadedAt, graphStatus,
+    }));
+    rmSync(join(snapshotDir, WIKI_DIR), { recursive: true, force: true });
+    if (wiki?.size) {
+      mkdirSync(join(snapshotDir, WIKI_DIR));
+      for (const [name, text] of wiki) writeFileSync(join(snapshotDir, WIKI_DIR, name), text);
+    }
 
     await c.checkpoint("activate");
     this.db
@@ -1129,6 +1143,8 @@ export class Docify {
     })();
     if (resume) {
       rmSync(join(snapshotDir, "graph.json"), { force: true });
+      rmSync(join(snapshotDir, INDEX_FILE), { force: true });
+      rmSync(join(snapshotDir, WIKI_DIR), { recursive: true, force: true });
       this.logs.append(sourceId, `Generation ${genId} keeps its index; run prepare --graph-only to retry the graph without collecting again`, "system", "info");
     } else {
       rmSync(snapshotDir, { recursive: true, force: true });

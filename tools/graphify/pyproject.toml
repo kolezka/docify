@@ -3,7 +3,7 @@ name = "docify-graphify-runtime"
 version = "0.0.0"
 description = "Pinned Graphify runtime used by Docify for semantic document extraction"
 requires-python = ">=3.12"
-dependencies = ["graphifyy[openai,terraform]==0.9.70"]
+dependencies = ["graphifyy[openai,terraform,sql,ocaml,erlang,r,solidity,pascal,commonlisp,vbnet,dm,robot]==0.9.70"]
 
 [tool.uv]
 package = false
