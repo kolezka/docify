@@ -309,6 +309,9 @@ export const ImportQuery = z.object({
   force: z.enum(["0", "1"]).optional().openapi({ description: "1 replaces a store that has sources; its files are moved aside" }),
   keepConfig: z.enum(["0", "1"]).optional().openapi({ description: "1 keeps this server's config.json" }),
 });
+export const SourceExportQuery = z.object({
+  graph: z.enum(["0", "1"]).optional().openapi({ description: "1 adds graph.json with the knowledge graph" }),
+});
 export const ArtifactParams = z.object({
   id: SourceIdParam.shape.id,
   // Not an enum here: an unknown kind is a missing artifact (404), not invalid input.

@@ -365,6 +365,15 @@ The MCP tool `docs_search` takes `query` or `queries` (1 to 8, exactly one of th
 
 Search statuses: `ok`, `weak_match` (hits with a low-confidence warning), `no_match`, `not_indexed`, `version_unavailable`, `source_unknown`, `update_failed`. Modes: `combined` (default: lexical, vector and exact-symbol fusion), `lexical`, `vector`, `graph`. `--graph-weight` adds graph hits to combined fusion; it defaults to 0 because it lowered recall on the evaluation corpus (`docs/evaluation.md`). `lexicalWeight` in `config.json` (default 1) sets the weight of word matches in that fusion. With bge-m3, `0.5` measured better: pages that only share words with a question, common with non-English questions, no longer push the vector's answer down.
 
+## Downloading a source as Markdown
+
+```bash
+docify export-source react@19                       # writes react@19-<generation>.tar.gz here
+docify export-source react@19 react.tar.gz --with-graph   # adds graph.json; --force overwrites
+```
+
+The archive holds the normalized Markdown of the active generation under `<source>/docs/`, keeping the document paths, and a `manifest.json` with the source, generation and each document's path, URL and title. `--with-graph` adds `graph.json`, the same nodes, edges and groups the Graph tab shows; it is refused when the generation has no graph. The web UI offers the same in the source's Download group, and the API at `GET /api/sources/{id}/export?graph=1`. It is a read: nothing in the store changes, and it is not a backup (use `docify export` for that).
+
 ## Backup and moving to another machine
 
 ```bash

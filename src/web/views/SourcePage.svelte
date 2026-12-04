@@ -4,12 +4,13 @@
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
   import Row from "../components/Row.svelte";
+  import Switch from "../components/Switch.svelte";
   import StatusChip from "../components/StatusChip.svelte";
   import StatusIcon from "../components/StatusIcon.svelte";
   import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import SourceTree from "../components/SourceTree.svelte";
   import Toolbar from "../components/Toolbar.svelte";
-  import { api, ApiError, downloadArtifact, errorText, type SourceInfo } from "../lib/api.ts";
+  import { api, ApiError, downloadArtifact, downloadSourceMarkdown, errorText, type SourceInfo } from "../lib/api.ts";
   import { ago, fraction, graphCoverage } from "../lib/format.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { cancelMessage, cancelNeedsConfirm, canPause, isPaused, pagesText, savedCrawlLine, sourceStatus } from "../lib/saved-crawl.ts";
@@ -103,6 +104,7 @@
   const stat = (key: string): number | null => (typeof g?.stats[key] === "number" ? (g.stats[key] as number) : null);
   const graphMissing = $derived(Array.isArray(g?.stats.graphMissing) ? (g.stats.graphMissing as string[]) : []);
   const graphIgnored = $derived(typeof g?.stats.graphIgnored === "number" ? g.stats.graphIgnored : 0);
+  const hasGraph = $derived(g?.graphStatus === "ok" || g?.graphStatus === "partial");
   const artifacts = $derived(Array.isArray(g?.stats.artifacts) ? (g.stats.artifacts as string[]) : []);
   // With a per-source crawler the global one is not known here, so the option then reads just "Global default".
   const globalCrawlerLabel = $derived(
@@ -338,6 +340,21 @@
       await downloadArtifact(`${path}/artifacts/${kind}`, kind === "screenshot" ? "screenshot.png" : "page.pdf");
     } catch (err) {
       error = errorText(err);
+    }
+  }
+
+  let exportGraph = $state(false);
+  let exporting = $state(false);
+  async function saveMarkdown() {
+    if (!s) return;
+    error = "";
+    exporting = true;
+    try {
+      await downloadSourceMarkdown(s.id, exportGraph && hasGraph);
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      exporting = false;
     }
   }
 
@@ -804,6 +821,17 @@
               </form>
             {/if}
           {/if}
+        </Group>
+      {/if}
+
+      {#if g}
+        <Group title="Download" hint="A .tar.gz of this generation's Markdown with a manifest.json. The graph adds graph.json.">
+          <Row label="Include graph" sub={hasGraph ? undefined : "This generation has no graph"}>
+            <Switch bind:checked={exportGraph} label="Include graph" hideLabel disabled={!hasGraph} />
+          </Row>
+          <Row label="Markdown archive">
+            <button type="button" class={button({ size: "xs" })} disabled={exporting} onclick={saveMarkdown}>{exporting ? "Preparing…" : "Download"}</button>
+          </Row>
         </Group>
       {/if}
 

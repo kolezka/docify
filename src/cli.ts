@@ -9,6 +9,7 @@ import { grepReadOnly } from "./core/grep-reader.ts";
 import { loadConfig } from "./core/config.ts";
 import { embedTexts, loadEmbedder } from "./core/embed.ts";
 import { exportStore, importStore } from "./core/backup.ts";
+import { exportSourceMarkdown } from "./core/source-export.ts";
 import { compressSnapshots } from "./core/compress-snapshots.ts";
 import { VERSION, requireVersion } from "./version.ts";
 
@@ -64,6 +65,9 @@ Queries (local and offline only):
                                 [--expected-revision R] [--max-tokens N] [--json]
                                 use --start-line 1 to read exact normalized text to EOF
   pin <library> [version]       pin (or unpin) a version in ./.docify.json
+  export-source <source-id> [file.tar.gz] [--with-graph] [--force]
+                                the source's Markdown as a .tar.gz with a manifest; --with-graph
+                                adds graph.json; default file name <source>-<generation>.tar.gz
 
 Backup (the database, settings and prepared snapshots; not models or the Graphify runtime):
   export <file.tar.gz> [--force]
@@ -120,6 +124,7 @@ async function main(argv: string[]) {
       summary: { type: "boolean" },
       force: { type: "boolean" },
       "keep-config": { type: "boolean" },
+      "with-graph": { type: "boolean" },
       port: { type: "string" },
       host: { type: "string" },
       "allowed-host": { type: "string", multiple: true },
@@ -377,6 +382,18 @@ async function main(argv: string[]) {
         if (!library) throw new DocifyError("invalid_input", "usage: docify pin <library> [version]");
         const file = Docify.writePin(process.cwd(), library.toLowerCase(), version ?? null);
         console.log(version ? `pinned ${library}@${version} in ${file}` : `unpinned ${library} in ${file}`);
+        break;
+      }
+      case "export-source": {
+        const [id, file] = positionals;
+        if (!id) throw new DocifyError("invalid_input", "usage: docify export-source <source-id> [file.tar.gz] [--with-graph] [--force]");
+        const { bytes, filename, manifest } = await exportSourceMarkdown(docify, id, { graph: values["with-graph"] });
+        const target = resolve(file ?? filename);
+        if (existsSync(target) && !values.force) throw new DocifyError("exists", `${target} exists; pass --force to overwrite it`);
+        const tmp = `${target}.${process.pid}.tmp`;
+        writeFileSync(tmp, bytes);
+        renameSync(tmp, target);
+        console.log(`exported ${manifest.documents.length} document(s)${manifest.graph.included ? " and the graph" : ""} of ${manifest.source} (generation ${manifest.generation}) to ${target}`);
         break;
       }
       case "export": {
