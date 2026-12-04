@@ -59,7 +59,7 @@ test("exports every document's normalized Markdown with a manifest and no graph 
   const { bytes, filename, manifest } = await exportSourceMarkdown(d, "lib@1");
   expect(gunzipSync(bytes).byteLength).toBeGreaterThan(0);
   const files = await unpack(bytes);
-  expect([...files.keys()].sort()).toEqual(["lib@1/docs/api/nested.md", "lib@1/docs/guide.md", "lib@1/manifest.json"]);
+  expect([...files.keys()].sort()).toEqual(["lib@1/docs/api/nested.md", "lib@1/docs/guide.md", "lib@1/index.md", "lib@1/manifest.json"]);
   // The archived text is the stored normalized copy, the same text `open` serves.
   expect(await normalizedText("guide.md")).toContain(files.get("lib@1/docs/guide.md")!.trimEnd().split("\n").at(-1)!);
   expect(files.get("lib@1/docs/guide.md")).toContain("Call the frobnicate function.");

@@ -1,7 +1,7 @@
 import { readdirSync, statSync, readFileSync, realpathSync, lstatSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { lazyPageContent } from "./lazy-content.ts";
-import { kindFromPath, type DocKind } from "./normalize.ts";
+import { kindFromPath, repositoryKind, type DocKind } from "./normalize.ts";
 import { extractPdfText } from "./pdf.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 
@@ -42,7 +42,9 @@ const kb = (n: number) => n < 1000 ? `${n} B` : n < 1_000_000 ? `${Number((n / 1
 // Symlinks are followed only while they resolve inside the registered root, so a link
 // cannot pull files from elsewhere into the store (the UI only vets the root itself).
 // `ignore` patterns are tested against the document path, the one stored in the snapshot.
-export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS, log: CollectLog = stderrWarnings, ignore: RegExp[] = []): RawDoc[] {
+// `includeCode` adds code and configuration files by the rules repository sources use.
+export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS, log: CollectLog = stderrWarnings, ignore: RegExp[] = [], includeCode = false): RawDoc[] {
+  const kindOf = includeCode ? repositoryKind : kindFromPath;
   const abs = realpathSync(resolve(root));
   const st = statSync(abs);
   const files: string[] = [];
@@ -63,7 +65,7 @@ export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS,
         }
         const s = statSync(p);
         if (s.isDirectory()) walk(p);
-        else if (kindFromPath(p)) files.push(p);
+        else if (kindOf(p)) files.push(p);
       }
     };
     walk(abs);
@@ -80,16 +82,18 @@ export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS,
     }
     if (docs.length >= limits.maxPages * 40) throw new Error(`more than ${limits.maxPages * 40} documents under ${abs}`);
     const bytes = new Uint8Array(readFileSync(f));
+    const kind = kindOf(f)!;
     if (bytes.length > limits.maxBytesPerPage) {
       log("warn", `Skipped ${f}: ${kb(bytes.length)} is over the ${kb(limits.maxBytesPerPage)} page limit`);
       continue;
     }
+    if (kind === "code" && bytes.includes(0)) continue;
     total += bytes.length;
     if (total > limits.maxTotalBytes) throw new Error(`source exceeds the ${kb(limits.maxTotalBytes)} total size limit`);
-    docs.push({ path, url: null, kind: kindFromPath(f)!, bytes });
+    docs.push({ path, url: null, kind, bytes });
   }
   if (ignored) log("info", `Ignored ${ignored} files matching the source's ignore patterns`);
-  if (!docs.length) throw new Error(`no Markdown or HTML files found under ${abs}${ignored ? ` (${ignored} ignored)` : ""}`);
+  if (!docs.length) throw new Error(`no ${includeCode ? "Markdown, HTML, code or config" : "Markdown or HTML"} files found under ${abs}${ignored ? ` (${ignored} ignored)` : ""}`);
   log("info", `Collected ${docs.length} files (${kb(total)}) from ${abs}`);
   return docs;
 }

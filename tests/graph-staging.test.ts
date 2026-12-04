@@ -16,6 +16,12 @@ test("stagedName keeps parsed code extensions in a folder per real directory", (
   expect(dirname(a)).toBe(dirname(b));
   expect(dirname(a)).not.toBe(dirname(c));
   expect(stagedName("app/run.py", "code")).toMatch(/^d[0-9a-f]{12}\/doc[0-9a-f]{12}\.py$/);
+  // Formats the installed parser extras handle (SQL, OCaml, Erlang, R, Solidity, Pascal, Fortran...).
+  for (const ext of [".r", ".sol", ".jl", ".pas", ".f90", ".mli", ".hrl", ".lisp", ".robot", ".sv", ".psm1", ".astro"]) {
+    expect(stagedName(`src/x${ext}`, "code")).toMatch(new RegExp(`^d[0-9a-f]{12}/doc[0-9a-f]{12}\\${ext}$`));
+  }
+  // Ambiguous short extensions (.v is also Coq, .cl also OpenCL, .f also Forth) stay text.
+  for (const ext of [".v", ".cl", ".f"]) expect(stagedName(`src/x${ext}`, "code")).toMatch(/^doc[0-9a-f]{12}\.md$/);
   // YAML and an HTML page that happens to end in .sh go to the model as Markdown, flat.
   expect(stagedName("deploy/app.yaml", "code")).toMatch(/^doc[0-9a-f]{12}\.md$/);
   expect(stagedName("docs/run.sh", "html")).toMatch(/^doc[0-9a-f]{12}\.md$/);
@@ -29,6 +35,8 @@ test("unstageLabel shows real paths for staged file and folder names", () => {
   expect(unstageLabel(`Terraform module: ${folder}`, fileToPath)).toBe("Terraform module: infra");
   expect(unstageLabel(file, fileToPath)).toBe("infra/a.tf");
   expect(unstageLabel("doc000000000000.tf", fileToPath)).toBe("doc000000000000.tf");
+  const f90 = stagedName("num/solve.f90", "code").split("/").pop()!;
+  expect(unstageLabel(`module ${f90}`, new Map([[f90, "num/solve.f90"]]))).toBe("module num/solve.f90");
 });
 
 // Like Graphify's AST pass: a node per file labelled with its staged name, and per folder of

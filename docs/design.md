@@ -60,6 +60,10 @@ These are design defaults, not choices the user previously made between offline,
   `docify ignore <source-id>`, the source API or the web UI, apply on the next prepare and are
   refused during preparation. The `graphIgnore` list is recorded with the generation and a change
   prevents the unchanged shortcut; a changed `ignore` list changes the snapshot itself.
+  Amendment 2026-12-04: a local source may set `includeCode`. Its folder then also gives code and
+  config files (kind `code`), by the same rules as repository sources (`repositoryKind` in
+  `src/core/normalize.ts`); lock files stay out. It is off by default and refused for other kinds.
+  The new files change the snapshot, so turning it on or off rebuilds at the next prepare.
 
   Crawl4AI renders one URL per `POST /crawl`, or `POST /crawl/stream` when the source's `stream` option is true; Browserless renders one URL per `POST /function`. Crawl4AI's stream is buffered with a response size cap and must contain exactly one result and a completion record. The source card and `PATCH /api/sources/:id` set per-source `crawl4ai` options: boolean `stream`, `scanFullPage`, `captureScreenshot` and `capturePdf`; `waitUntil` (`load`, `domcontentloaded`, `networkidle`, `commit`); `waitFor` (at most 1,000 characters); and `delayBeforeReturnHtml` (0 to 60 seconds). A supplied options object replaces the previous one. Unset rendering options defer to the service, except `stream` defaults to false. Changes apply on the next prepare.
 

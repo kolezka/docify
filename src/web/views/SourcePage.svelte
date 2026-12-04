@@ -6,6 +6,7 @@
   import Row from "../components/Row.svelte";
   import StatusChip from "../components/StatusChip.svelte";
   import StatusIcon from "../components/StatusIcon.svelte";
+  import Switch from "../components/Switch.svelte";
   import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
   import SourceTree from "../components/SourceTree.svelte";
   import Toolbar from "../components/Toolbar.svelte";
@@ -54,6 +55,7 @@
   let editingIgnore = $state(false);
   let ignoreText = $state("");
   let graphIgnoreText = $state("");
+  let includeCode = $state(false);
   let ignoreError = $state<{ field: PatternField; message: string } | null>(null);
   let cronDraft = $state<string | null>(null);
   let cronError = $state("");
@@ -237,6 +239,7 @@
   function editIgnore() {
     ignoreText = (s?.ignore ?? []).join("\n");
     graphIgnoreText = (s?.graphIgnore ?? []).join("\n");
+    includeCode = s?.includeCode ?? false;
     ignoreError = null;
     editingIgnore = true;
   }
@@ -248,7 +251,7 @@
     ignoreError = null;
     let invalid: PatternField | null = null;
     try {
-      await api(path, { method: "PATCH", body: { ignore: patternLines(ignoreText), graphIgnore: patternLines(graphIgnoreText) } });
+      await api(path, { method: "PATCH", body: { ignore: patternLines(ignoreText), graphIgnore: patternLines(graphIgnoreText), ...(s?.kind === "local" ? { includeCode } : {}) } });
       editingIgnore = false;
     } catch (err) {
       // A bad pattern is shown at its field, and the form stays open with the text as typed.
@@ -728,6 +731,11 @@
                   <span id="source-graph-ignore-note" class={footnote}>Matching documents stay searchable but get no graph nodes.</span>
                 {/if}
               </Row>
+              {#if s.kind === "local"}
+                <Row label="Include code and config files" sub="Source code and configuration, as for repositories.">
+                  <Switch bind:checked={includeCode} label="Include code and config files" hideLabel disabled={busy || preparing} />
+                </Row>
+              {/if}
               <Row class="justify-end">
                 <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => (editingIgnore = false)}>Cancel</button>
                 <button type="submit" class={button({ intent: "primary", size: "xs" })} disabled={busy || preparing}>Save</button>
@@ -736,6 +744,7 @@
           {:else}
             {@render patterns("Do not collect", s.ignore)}
             {@render patterns("Leave out of the graph", s.graphIgnore)}
+            {#if s.kind === "local"}<Row label="Code and config files"><span class="text-[13px] text-label2">{s.includeCode ? "Included" : "Not included"}</span></Row>{/if}
             <Row class="justify-end"><button type="button" class={button({ size: "xs" })} disabled={busy || preparing} onclick={editIgnore}>Edit patterns</button></Row>
           {/if}
         </Group>

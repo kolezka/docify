@@ -1586,6 +1586,8 @@ export interface SourceInfo {
   // Regular expressions over document paths: not collected, and collected but left out of the graph.
   ignore: string[];
   graphIgnore: string[];
+  // Local sources: code and config files are collected too.
+  includeCode: boolean;
   refreshCron: string | null;
   state: "ready" | "stale" | "preparing" | "failed" | "not_indexed";
   // A failed attempt whose index was kept, so prepare with graphOnly can retry just its graph.
@@ -1643,6 +1645,7 @@ export function sources(docify: Docify): SourceInfo[] {
       crawl4ai: s.kind === "url" ? (JSON.parse(s.options).crawl4ai ?? {}) : undefined,
       ignore: JSON.parse(s.options).ignore ?? [],
       graphIgnore: JSON.parse(s.options).graphIgnore ?? [],
+      includeCode: JSON.parse(s.options).includeCode === true,
       refreshCron: JSON.parse(s.options).refreshCron ?? null,
       state,
       graphRetry: graphRetryOf(docify, s.id),
@@ -1711,6 +1714,7 @@ export function renderSources(list: SourceInfo[]): string {
       }
       if (s.ignore.length) parts.push(`  ignored paths: ${s.ignore.join("  ")}`);
       if (s.graphIgnore.length) parts.push(`  left out of the graph: ${s.graphIgnore.join("  ")}`);
+      if (s.includeCode) parts.push("  code and config files: included");
       if (g) parts.push(`  active generation ${g.id}, ${g.stats.passages ?? "?"} passages, graph ${g.graphStatus}, downloaded ${g.downloadedAt}`);
       if (s.latest && s.latest.status !== "active") parts.push(`  latest: ${s.latest.status}${s.latest.phase ? ` (${s.latest.phase} ${s.latest.progress ?? ""})` : ""}${s.latest.error ? ` error: ${s.latest.error}` : ""}`);
       return parts.join("\n");

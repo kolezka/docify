@@ -14,6 +14,7 @@ import { readSnapshotFile, snapshotRel, writeSnapshotFile } from "./snapshot-fil
 import { embedTexts, embeddingIdentity } from "./embed.ts";
 import { crawl4aiFetcher } from "./crawl4ai.ts";
 import { browserlessFetcher } from "./browserless.ts";
+import { INDEX_FILE, WIKI_DIR, buildSourceIndex } from "./source-index.ts";
 import { groundingTerms, runGraphify, stagedName, unstageLabel, type GraphRunResult } from "./graph.ts";
 import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } from "./links.ts";
 import type { DocKind } from "./normalize.ts";
@@ -137,6 +138,13 @@ export function validateIgnorePatterns(value: unknown, name: "ignore" | "graphIg
   return [...new Set(value as string[])];
 }
 
+// Only local folders take it: repositories already collect code, and crawled pages have no files.
+function validateIncludeCode(value: unknown, kind: string): boolean {
+  if (value === undefined || value === false) return false;
+  if (value !== true) throw new DocifyError("invalid_input", "includeCode must be a boolean", "includeCode");
+  if (kind !== "local") throw new DocifyError("invalid_input", "includeCode applies only to local folder sources", "includeCode");
+  return true;
+}
 const compileIgnore = (value: unknown, name: "ignore" | "graphIgnore") => validateIgnorePatterns(value ?? [], name).map((pattern) => new RegExp(pattern));
 
 export interface AddSourceInput {
@@ -152,6 +160,8 @@ export interface AddSourceInput {
   ignore?: string[];
   // Paths that stay searchable but are left out of the graph.
   graphIgnore?: string[];
+  // Local sources only: also collect code and configuration files.
+  includeCode?: boolean;
   // Display name; the id is unchanged by it.
   title?: string | null;
   // Named groups an agent can search together.
@@ -280,7 +290,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 8;
+export const PIPELINE_VERSION = 9;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
@@ -392,6 +402,7 @@ export class Docify {
     }
     const ignore = input.ignore === undefined ? [] : validateIgnorePatterns(input.ignore, "ignore");
     const graphIgnore = input.graphIgnore === undefined ? [] : validateIgnorePatterns(input.graphIgnore, "graphIgnore");
+    const includeCode = validateIncludeCode(input.includeCode, input.kind);
     const title = input.title === undefined ? null : validateTitle(input.title);
     const groups = input.groups === undefined ? [] : validateGroups(input.groups);
     let locator = input.locator.trim();
@@ -430,6 +441,7 @@ export class Docify {
         ...(input.crawlProvider === undefined ? {} : { crawlProvider: input.crawlProvider }),
         ...(ignore.length ? { ignore } : {}),
         ...(graphIgnore.length ? { graphIgnore } : {}),
+        ...(includeCode ? { includeCode } : {}),
         ...(title ? { title } : {}),
         ...(groups.length ? { groups } : {}),
       }), nowIso()],
@@ -503,9 +515,9 @@ export class Docify {
   }
 
   // Works for local and URL sources. A list replaces the stored one; null or an empty list removes it.
-  // The change applies at the next prepare.
-  updateSourceIgnore(id: string, patch: { ignore?: unknown; graphIgnore?: unknown }): SourceRow {
-    if (patch.ignore === undefined && patch.graphIgnore === undefined) throw new DocifyError("invalid_input", "ignore or graphIgnore is required");
+  // includeCode is for local sources; false or null removes it. The change applies at the next prepare.
+  updateSourceIgnore(id: string, patch: { ignore?: unknown; graphIgnore?: unknown; includeCode?: unknown }): SourceRow {
+    if (patch.ignore === undefined && patch.graphIgnore === undefined && patch.includeCode === undefined) throw new DocifyError("invalid_input", "ignore, graphIgnore or includeCode is required");
     const lists = (["ignore", "graphIgnore"] as const)
       .filter((name) => patch[name] !== undefined)
       .map((name) => ({ name, patterns: patch[name] === null ? [] : validateIgnorePatterns(patch[name], name) }));
@@ -516,6 +528,10 @@ export class Docify {
       for (const { name, patterns } of lists) {
         if (patterns.length) options[name] = patterns;
         else delete options[name];
+      }
+      if (patch.includeCode !== undefined) {
+        if (validateIncludeCode(patch.includeCode ?? undefined, source.kind)) options.includeCode = true;
+        else delete options.includeCode;
       }
       this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
       return this.requireSource(id);
@@ -891,7 +907,7 @@ export class Docify {
     try {
       const continued = crawling ? this.openSavedCrawl(source, opts, saved) : null;
       await checkpoint("collect");
-      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[] };
+      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[]; includeCode?: boolean };
       const ignore = compileIgnore(sourceOpts.ignore, "ignore");
       const graphIgnore = compileIgnore(sourceOpts.graphIgnore, "graphIgnore");
       const inGraph = (path: string) => !graphIgnore.some((pattern) => pattern.test(path));
@@ -903,7 +919,7 @@ export class Docify {
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];
       const collectLog: CollectLog = (level, text) => this.logs.append(sourceId, text, "system", level);
       if (provider !== "local" && provider !== "git") this.logs.append(sourceId, `Collecting with ${this.describeProvider(provider as CrawlProvider)}`);
-      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await this.pullRepository(source, limits, ignore, collectLog, opts.signal) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
+      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore, sourceOpts.includeCode === true) : source.kind === "git" ? await this.pullRepository(source, limits, ignore, collectLog, opts.signal) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
       raw.sort((a, b) => a.path.localeCompare(b.path));
       const docHashes = raw.map((d) => ({ d, rawSha: sha256(d.bytes) }));
       const snapshotHash = sha256([...docHashes.map((x) => `${x.d.path}\0${x.rawSha}`), ...artifacts.map((a) => `artifact:${a.kind}\0${sha256(a.bytes)}`)].join("\n"));
@@ -1045,6 +1061,7 @@ export class Docify {
     const graphIgnorePatterns = validateIgnorePatterns(sourceOpts.graphIgnore ?? [], "graphIgnore");
     let graphStatus = "skipped";
     let graphStats: Record<string, unknown> = {};
+    let wiki: Map<string, string> | undefined;
     const graphDocs = c.docs.filter((d) => !graphIgnore.some((pattern) => pattern.test(d.path)));
     const graphIgnored = c.docs.length - graphDocs.length;
     if (c.graphEnabled && graphIgnored) {
@@ -1065,6 +1082,8 @@ export class Docify {
       const result = await runner(this.config, sourceId, graphDocs.map((d) => ({ path: d.path, kind: d.kind, markdown: d.kind === "code" ? d.markdown : rewriteLinksForGraph(d, d.markdown, resolver, staged) })), opts.signal, opts.force,
         (stream, text) => this.logs.append(sourceId, text, stream, /\b(error|failed|traceback)\b/i.test(text) ? "error" : /\bwarn(?:ing)?\b/i.test(text) ? "warn" : "info"));
       writeFileSync(join(snapshotDir, "graph.json"), result.graphJsonText);
+      wiki = result.wiki;
+      if (result.wikiError) this.logs.append(sourceId, `No graph wiki for this generation: ${result.wikiError}`, "system", "warn");
       // Only documents sent to the graph can be missing from it.
       graphStats = this.importGraph(genId, result, graphDocs, linkGraph);
       if (graphStats.graphDropped) this.logs.append(sourceId, `Skipped ${graphStats.graphDropped} malformed graph records (no usable id, label or relation)`, "system", "warn");
@@ -1079,6 +1098,16 @@ export class Docify {
       throw new DocifyError("invalid_generation", "graph extraction produced no nodes grounded in passages");
     }
     const stats = { ...c.base, ...graphStats, ...(c.graphEnabled && graphIgnorePatterns.length ? { graphIgnore: graphIgnorePatterns, graphIgnored } : {}) };
+    // Index files sit in the snapshot, so they are backed up and pruned with their generation.
+    const source = this.requireSource(sourceId);
+    writeFileSync(join(snapshotDir, INDEX_FILE), buildSourceIndex(this.db, {
+      sourceId, library: source.library, version: source.version, generation: genId, downloadedAt: c.downloadedAt, graphStatus,
+    }));
+    rmSync(join(snapshotDir, WIKI_DIR), { recursive: true, force: true });
+    if (wiki?.size) {
+      mkdirSync(join(snapshotDir, WIKI_DIR));
+      for (const [name, text] of wiki) writeFileSync(join(snapshotDir, WIKI_DIR, name), text);
+    }
 
     await c.checkpoint("activate");
     this.db
@@ -1129,6 +1158,8 @@ export class Docify {
     })();
     if (resume) {
       rmSync(join(snapshotDir, "graph.json"), { force: true });
+      rmSync(join(snapshotDir, INDEX_FILE), { force: true });
+      rmSync(join(snapshotDir, WIKI_DIR), { recursive: true, force: true });
       this.logs.append(sourceId, `Generation ${genId} keeps its index; run prepare --graph-only to retry the graph without collecting again`, "system", "info");
     } else {
       rmSync(snapshotDir, { recursive: true, force: true });

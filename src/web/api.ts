@@ -492,9 +492,9 @@ export function createApi(deps: ApiDeps) {
           throw new DocifyError("invalid_input", `path does not exist: ${b.locator}`);
         }
         if (!withinSourceRoots(real, sourceRoots)) throw new DocifyError("invalid_input", `local sources must be inside DOCIFY_SOURCE_ROOTS (${sourceRoots.join(delimiter)})`);
-        return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
+        return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, ...labels }), 201);
       }
-      return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, ...labels }), 201);
+      return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, ...labels }), 201);
     },
   );
   member(
@@ -520,7 +520,7 @@ export function createApi(deps: ApiDeps) {
       const id = sourceId(c);
       const b = valid(c, "json", s.PatchSourceBody);
       const crawler = b.crawlProvider !== undefined || b.crawl4ai !== undefined || b.crawl !== undefined;
-      const ignoring = b.ignore !== undefined || b.graphIgnore !== undefined;
+      const ignoring = b.ignore !== undefined || b.graphIgnore !== undefined || b.includeCode !== undefined;
       const labelling = b.title !== undefined || b.groups !== undefined;
       if (!crawler && !ignoring && !labelling && b.refreshCron === undefined) throw new DocifyError("invalid_input", "a source setting is required");
       // Checked before anything is written, so a bad value cannot leave half of the request applied.
@@ -533,7 +533,7 @@ export function createApi(deps: ApiDeps) {
         if (b.refreshCron !== undefined) docify.setRefreshCron(id, b.refreshCron);
         if (labelling) docify.updateSourceLabels(id, { title: b.title, groups: b.groups });
         if (crawler) docify.updateSourceCrawler(id, b.crawlProvider, b.crawl4ai, b.crawl);
-        if (ignoring) docify.updateSourceIgnore(id, { ignore: b.ignore, graphIgnore: b.graphIgnore });
+        if (ignoring) docify.updateSourceIgnore(id, { ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode });
       }).immediate();
       return json({ ok: true });
     },

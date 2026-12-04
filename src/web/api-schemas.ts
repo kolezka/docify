@@ -101,6 +101,7 @@ export const SourceInfo = z
     crawl4ai: Crawl4aiOptions.optional(),
     ignore: z.array(z.string()),
     graphIgnore: z.array(z.string()),
+    includeCode: z.boolean().openapi({ description: "Local sources: code and config files are collected too" }),
     refreshCron: z.string().nullable(),
     title: z.string().nullable().openapi({ description: "Display name; null when the source has none" }),
     groups: z.array(z.string()).openapi({ description: "Groups this source belongs to" }),
@@ -170,6 +171,7 @@ export const AddSourceBody = z
     crawl: CrawlLimits.optional().openapi({ description: "URL sources only: page and depth limits" }),
     ignore: PatternList.optional().openapi({ description: "Regular expressions over document paths; matches are not collected" }),
     graphIgnore: PatternList.optional().openapi({ description: "Regular expressions over document paths; matches stay searchable but stay out of the graph" }),
+    includeCode: z.boolean().optional().openapi({ description: "Local sources only: also collect code and config files" }),
     title: Title.optional(),
     groups: GroupList.optional(),
   })
@@ -183,6 +185,7 @@ export const PatchSourceBody = z
     refreshCron: z.string().max(256).nullable().optional().openapi({ description: "Five-field cron in server local time; null disables automatic refresh" }),
     ignore: PatternList.nullable().optional().openapi({ description: "Replaces the list; null or [] removes it" }),
     graphIgnore: PatternList.nullable().optional().openapi({ description: "Replaces the list; null or [] removes it" }),
+    includeCode: z.boolean().optional().openapi({ description: "Local sources only: also collect code and config files from the next prepare" }),
     title: Title.nullable().optional().openapi({ description: "Display name; null or an empty string removes it" }),
     groups: GroupList.nullable().optional().openapi({ description: "Replaces the source's groups; null or [] removes it from every group" }),
   })

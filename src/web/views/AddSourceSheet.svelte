@@ -27,6 +27,7 @@
   let crawlProvider = $state("");
   let ignoreText = $state("");
   let graphIgnoreText = $state("");
+  let includeCode = $state(false);
   let titleText = $state("");
   let groupsText = $state("");
   let prepareAfter = $state(true);
@@ -99,7 +100,7 @@
 
   function reset() {
     locator = library = version = crawlProvider = ignoreText = graphIgnoreText = titleText = groupsText = "";
-    libraryEdited = versionEdited = false;
+    libraryEdited = versionEdited = includeCode = false;
     prepareAfter = buildGraph = true;
   }
 
@@ -125,6 +126,7 @@
       ...(kind === "url" && crawlProvider ? { crawlProvider } : {}),
       ...(ignore.length ? { ignore } : {}),
       ...(graphIgnore.length ? { graphIgnore } : {}),
+      ...(kind === "local" && includeCode ? { includeCode: true } : {}),
       ...(title ? { title } : {}),
       ...(groups.length ? { groups } : {}),
     };
@@ -302,6 +304,18 @@
       </div>
     </div>
     <p id="add-ignore-hint" class="mx-3.5 mt-1.5 text-[11px] leading-[14px] text-label2">Optional. Regular expressions matched against the document path, such as ^changelog/.</p>
+
+    {#if kind === "local"}
+      <div class={panel({ class: "mt-3.5" })}>
+        <div class={row()}>
+          <div class="min-w-0 flex-1">
+            <div class="text-[13px] text-label">Include code and config files</div>
+            <div class="mt-px text-[11px] leading-[14px] text-label2">Source code, YAML, Dockerfiles and similar, as for repositories. Lock files are skipped.</div>
+          </div>
+          <Switch bind:checked={includeCode} label="Include code and config files" hideLabel disabled={submitting} />
+        </div>
+      </div>
+    {/if}
 
     <div class={panel({ class: "mt-3.5" })}>
       <div class={row()}>
