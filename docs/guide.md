@@ -217,6 +217,8 @@ Patterns are JavaScript regular expressions, case-sensitive and not anchored unl
 
 Each `--ignore` or `--graph-ignore` option given to `docify ignore` replaces that whole list. The web UI has the same two fields in the New Source sheet and under Ignored paths on every source page, one pattern per line. A pattern the server rejects is reported at its field and nothing is saved. The source page and the Graph tab count the pages left out of the graph apart from pages Graphify missed, and say so when every page matches and no graph was built. The source API accepts `ignore` and `graphIgnore` arrays on `POST /api/sources` and `PATCH /api/sources/{id}`; a PATCH value of `null` or `[]` removes a list. A rejected list answers 400 with `field` set to `ignore` or `graphIgnore`.
 
+A local folder collects only Markdown, MDX and HTML by default. Add `--include-code` to `docify add` (or `docify ignore <source-id> --include-code`, and `--no-include-code` to turn it off) to also collect code and config files, by the same rules as repository sources. Lock files such as `package-lock.json` are still skipped. The web UI shows the same switch for local sources in the New Source sheet and under Ignored paths, and the source API takes an `includeCode` boolean on `POST /api/sources` and `PATCH /api/sources/{id}`. It is refused for URL and repository sources.
+
 Changes apply on the next prepare and are refused while the source is preparing. A link that redirects to an ignored path is skipped before the target is requested, and a start URL that matches `ignore` fails the prepare. Documents left out by `graphIgnore` do not count as missing from the graph, so they do not make it partial. If every document matches `graphIgnore`, no graph is built.
 
 ### Titles and groups

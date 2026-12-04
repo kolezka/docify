@@ -127,7 +127,7 @@ test("sources store, replace and remove both lists without touching other option
     expect(JSON.parse(d.getSource(id)!.options)).toEqual({ crawl: { maxDepth: 1 }, future: { value: 42 } });
     expect(sources(d).find((s) => s.id === id)).toMatchObject({ ignore: [], graphIgnore: [] });
 
-    expect(() => d.updateSourceIgnore(id, {})).toThrow("ignore or graphIgnore is required");
+    expect(() => d.updateSourceIgnore(id, {})).toThrow("ignore, graphIgnore or includeCode is required");
     expect(() => d.updateSourceIgnore(id, { ignore: ["("] })).toThrow(/^ignore: /);
     expect(() => d.updateSourceIgnore("missing@1", { ignore: [] })).toThrow();
     expect(() => d.addSource({ library: "bad", kind: "url", locator: base, graphIgnore: ["["] })).toThrow(/^graphIgnore: /);

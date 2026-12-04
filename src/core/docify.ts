@@ -138,6 +138,13 @@ export function validateIgnorePatterns(value: unknown, name: "ignore" | "graphIg
   return [...new Set(value as string[])];
 }
 
+// Only local folders take it: repositories already collect code, and crawled pages have no files.
+function validateIncludeCode(value: unknown, kind: string): boolean {
+  if (value === undefined || value === false) return false;
+  if (value !== true) throw new DocifyError("invalid_input", "includeCode must be a boolean", "includeCode");
+  if (kind !== "local") throw new DocifyError("invalid_input", "includeCode applies only to local folder sources", "includeCode");
+  return true;
+}
 const compileIgnore = (value: unknown, name: "ignore" | "graphIgnore") => validateIgnorePatterns(value ?? [], name).map((pattern) => new RegExp(pattern));
 
 export interface AddSourceInput {
@@ -153,6 +160,8 @@ export interface AddSourceInput {
   ignore?: string[];
   // Paths that stay searchable but are left out of the graph.
   graphIgnore?: string[];
+  // Local sources only: also collect code and configuration files.
+  includeCode?: boolean;
   // Display name; the id is unchanged by it.
   title?: string | null;
   // Named groups an agent can search together.
@@ -393,6 +402,7 @@ export class Docify {
     }
     const ignore = input.ignore === undefined ? [] : validateIgnorePatterns(input.ignore, "ignore");
     const graphIgnore = input.graphIgnore === undefined ? [] : validateIgnorePatterns(input.graphIgnore, "graphIgnore");
+    const includeCode = validateIncludeCode(input.includeCode, input.kind);
     const title = input.title === undefined ? null : validateTitle(input.title);
     const groups = input.groups === undefined ? [] : validateGroups(input.groups);
     let locator = input.locator.trim();
@@ -431,6 +441,7 @@ export class Docify {
         ...(input.crawlProvider === undefined ? {} : { crawlProvider: input.crawlProvider }),
         ...(ignore.length ? { ignore } : {}),
         ...(graphIgnore.length ? { graphIgnore } : {}),
+        ...(includeCode ? { includeCode } : {}),
         ...(title ? { title } : {}),
         ...(groups.length ? { groups } : {}),
       }), nowIso()],
@@ -504,9 +515,9 @@ export class Docify {
   }
 
   // Works for local and URL sources. A list replaces the stored one; null or an empty list removes it.
-  // The change applies at the next prepare.
-  updateSourceIgnore(id: string, patch: { ignore?: unknown; graphIgnore?: unknown }): SourceRow {
-    if (patch.ignore === undefined && patch.graphIgnore === undefined) throw new DocifyError("invalid_input", "ignore or graphIgnore is required");
+  // includeCode is for local sources; false or null removes it. The change applies at the next prepare.
+  updateSourceIgnore(id: string, patch: { ignore?: unknown; graphIgnore?: unknown; includeCode?: unknown }): SourceRow {
+    if (patch.ignore === undefined && patch.graphIgnore === undefined && patch.includeCode === undefined) throw new DocifyError("invalid_input", "ignore, graphIgnore or includeCode is required");
     const lists = (["ignore", "graphIgnore"] as const)
       .filter((name) => patch[name] !== undefined)
       .map((name) => ({ name, patterns: patch[name] === null ? [] : validateIgnorePatterns(patch[name], name) }));
@@ -517,6 +528,10 @@ export class Docify {
       for (const { name, patterns } of lists) {
         if (patterns.length) options[name] = patterns;
         else delete options[name];
+      }
+      if (patch.includeCode !== undefined) {
+        if (validateIncludeCode(patch.includeCode ?? undefined, source.kind)) options.includeCode = true;
+        else delete options.includeCode;
       }
       this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
       return this.requireSource(id);
@@ -892,7 +907,7 @@ export class Docify {
     try {
       const continued = crawling ? this.openSavedCrawl(source, opts, saved) : null;
       await checkpoint("collect");
-      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[] };
+      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[]; includeCode?: boolean };
       const ignore = compileIgnore(sourceOpts.ignore, "ignore");
       const graphIgnore = compileIgnore(sourceOpts.graphIgnore, "graphIgnore");
       const inGraph = (path: string) => !graphIgnore.some((pattern) => pattern.test(path));
@@ -904,7 +919,7 @@ export class Docify {
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];
       const collectLog: CollectLog = (level, text) => this.logs.append(sourceId, text, "system", level);
       if (provider !== "local" && provider !== "git") this.logs.append(sourceId, `Collecting with ${this.describeProvider(provider as CrawlProvider)}`);
-      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore) : source.kind === "git" ? await this.pullRepository(source, limits, ignore, collectLog, opts.signal) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
+      const raw: RawDoc[] = source.kind === "local" ? collectLocal(source.locator, limits, collectLog, ignore, sourceOpts.includeCode === true) : source.kind === "git" ? await this.pullRepository(source, limits, ignore, collectLog, opts.signal) : await this.collectUrl(source.locator, limits, opts, provider as CrawlProvider, sourceOpts.crawl4ai, artifacts, collectLog, ignore, this.crawlRecorder(sourceId, this.savedCrawlIdentity(source), downloadedAt, continued?.pages ?? 0, limits.maxBytesPerPage));
       raw.sort((a, b) => a.path.localeCompare(b.path));
       const docHashes = raw.map((d) => ({ d, rawSha: sha256(d.bytes) }));
       const snapshotHash = sha256([...docHashes.map((x) => `${x.d.path}\0${x.rawSha}`), ...artifacts.map((a) => `artifact:${a.kind}\0${sha256(a.bytes)}`)].join("\n"));

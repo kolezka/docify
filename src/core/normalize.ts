@@ -22,6 +22,17 @@ export function kindFromPath(path: string): DocKind | null {
   return null;
 }
 
+const codeFile = /\.(?:[cm]?[jt]sx?|pyi?|rb|rs|go|java|kt[s]?|swift|[ch](?:pp|xx)?|cc|cs|fs|scala|php|lua|sh|bash|zsh|sql|vue|svelte|css|scss|dart|exs?|erl|hs|ml|zig|m|mm|jl|r|sol|astro|pas|dpr|f|f90|f95|f03|f08|v|sv|svh|rake|mli|hrl|psm1|psd1|cu|cuh|luau|robot|lisp|cl|razor|cshtml)$/i;
+// Infrastructure repositories keep their facts in configuration, not prose.
+const configFile = /\.(?:ya?ml|tf|tfvars|hcl|nomad|j2|jinja2?|tpl|tmpl|toml|ini|cfg|conf|json5?|jsonc|xml|properties|proto|graphql|rego|cue|nix|ps1|groovy|gradle)$|(?:^|\/)(?:Dockerfile|Containerfile)(?:\.[^/]+)?$|(?:^|\/)(?:Makefile|Caddyfile|Vagrantfile|Jenkinsfile|Justfile|Procfile|Tiltfile)$/i;
+// Generated and large: they would crowd out real configuration within the collection limits.
+const lockFile = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|composer\.lock|[^/]+\.lock|go\.sum)$/i;
+
+// Repository sources, and local sources with includeCode, also collect code and configuration.
+export function repositoryKind(path: string): DocKind | null {
+  return kindFromPath(path) ?? (lockFile.test(path) ? null : codeFile.test(path) || configFile.test(path) ? "code" : /(?:^|\/)readme$/i.test(path) ? "markdown" : null);
+}
+
 export function normalize(raw: string, kind: DocKind): NormalizedDoc {
   if (kind === "code") return { title: null, markdown: raw.replace(/\r\n?/g, "\n"), linesMatchRaw: true, anchors: new Map() };
   return kind === "html" ? normalizeHtml(raw) : normalizeMarkdown(raw);

@@ -18,9 +18,11 @@ const USAGE = `docify <command> [options]
 Preparation (may use the network or the configured graph provider):
   setup                         install the pinned Graphify runtime and download the embedding model
   add <library> <path|url> [--git] [--version V] [--id ID] [--crawler builtin|crawl4ai|browserless]
-                                [--ignore REGEX ...] [--graph-ignore REGEX ...] [--title T] [--group G ...]
+                                [--ignore REGEX ...] [--graph-ignore REGEX ...] [--include-code] [--title T] [--group G ...]
+                                --include-code: a local folder also gives code and config files.
   crawler <source-id> <builtin|crawl4ai|browserless|default>
   ignore <source-id> [--ignore REGEX ...] [--graph-ignore REGEX ...] [--no-ignore] [--no-graph-ignore]
+                                [--include-code | --no-include-code]
                                 paths left out of a source, as regular expressions over the
                                 document path. --ignore: not collected at all. --graph-ignore:
                                 searchable, but not in the graph. Each option replaces its list,
@@ -145,6 +147,8 @@ async function main(argv: string[]) {
       "graph-ignore": { type: "string", multiple: true },
       "no-ignore": { type: "boolean" },
       "no-graph-ignore": { type: "boolean" },
+      "include-code": { type: "boolean" },
+      "no-include-code": { type: "boolean" },
     },
   });
   if (!command || command === "help" || command === "--help") {
@@ -193,7 +197,7 @@ async function main(argv: string[]) {
         const [library, locator] = positionals;
         if (!library || !locator) throw new DocifyError("invalid_input", "usage: docify add <library> <path|url> [--git] [--version V]");
         const kind = values.git ? "git" : /^https?:\/\//.test(locator) ? "url" : "local";
-        const s = docify.addSource({ library, locator, kind, version: values.version ?? null, id: values.id, crawlProvider: values.crawler as CrawlProvider | undefined, ignore: values.ignore, graphIgnore: values["graph-ignore"], title: values.title, groups: values.group });
+        const s = docify.addSource({ library, locator, kind, version: values.version ?? null, id: values.id, crawlProvider: values.crawler as CrawlProvider | undefined, ignore: values.ignore, graphIgnore: values["graph-ignore"], includeCode: values["include-code"], title: values.title, groups: values.group });
         console.log(`added ${s.id} (${s.kind} ${s.locator}). Run: docify prepare ${s.id}`);
         break;
       }
@@ -210,11 +214,13 @@ async function main(argv: string[]) {
         if (values.ignore && values["no-ignore"]) throw new DocifyError("invalid_input", "use either --ignore or --no-ignore");
         if (values["graph-ignore"] && values["no-graph-ignore"]) throw new DocifyError("invalid_input", "use either --graph-ignore or --no-graph-ignore");
         const ignore = values["no-ignore"] ? null : values.ignore;
+        if (values["include-code"] && values["no-include-code"]) throw new DocifyError("invalid_input", "use either --include-code or --no-include-code");
         const graphIgnore = values["no-graph-ignore"] ? null : values["graph-ignore"];
-        const changed = ignore !== undefined || graphIgnore !== undefined;
-        const options = JSON.parse((changed ? docify.updateSourceIgnore(id, { ignore, graphIgnore }) : docify.requireSource(id)).options) as { ignore?: string[]; graphIgnore?: string[] };
+        const includeCode = values["include-code"] ? true : values["no-include-code"] ? false : undefined;
+        const changed = ignore !== undefined || graphIgnore !== undefined || includeCode !== undefined;
+        const options = JSON.parse((changed ? docify.updateSourceIgnore(id, { ignore, graphIgnore, includeCode }) : docify.requireSource(id)).options) as { ignore?: string[]; graphIgnore?: string[]; includeCode?: boolean };
         const list = (patterns: string[] | undefined) => (patterns?.length ? patterns.map((p) => `\n    ${p}`).join("") : " none");
-        console.log(`${id}\n  ignored paths:${list(options.ignore)}\n  left out of the graph:${list(options.graphIgnore)}`);
+        console.log(`${id}\n  ignored paths:${list(options.ignore)}\n  left out of the graph:${list(options.graphIgnore)}${options.includeCode ? "\n  code and config files: included" : ""}`);
         if (changed) console.log(`Run: docify prepare ${id}`);
         break;
       }
