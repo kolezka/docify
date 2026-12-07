@@ -688,7 +688,7 @@ export class Docify {
       })
       .immediate();
     const renew = () => {
-      for (const id of held) this.db.run("UPDATE sources SET lock_at = ? WHERE id = ? AND lock_pid = ?", [nowIso(), id, process.pid]);
+      for (const id of held) this.renewLock(id);
     };
     const heartbeat = setInterval(renew, HEARTBEAT_MS);
     try {
@@ -710,6 +710,10 @@ export class Docify {
       this.database = openDb(this.current.home);
       this.current = { ...loadConfig(this.current.home), ...this.overrides };
     }
+  }
+
+  private renewLock(sourceId: string) {
+    this.db.run("UPDATE sources SET lock_at = ? WHERE id = ? AND lock_pid = ?", [nowIso(), sourceId, process.pid]);
   }
 
   private releaseLock(sourceId: string) {
@@ -874,9 +878,7 @@ export class Docify {
       throw err;
     }
     this.logs.append(sourceId, "Preparation started");
-    const heartbeat = setInterval(() => {
-      this.db.run("UPDATE sources SET lock_at = ? WHERE id = ? AND lock_pid = ?", [nowIso(), sourceId, process.pid]);
-    }, HEARTBEAT_MS);
+    const heartbeat = setInterval(() => this.renewLock(sourceId), HEARTBEAT_MS);
     try {
       return await (opts.graphOnly ? this.retryGraph(source, opts) : this.prepareLocked(source, opts, saved));
     } finally {
@@ -993,6 +995,8 @@ export class Docify {
             insertFts.run(rowid, heading, c.text, extractSymbols(heading + "\n" + c.text).join(" "));
             entry.passages.push({ rowid, text: c.text, headingPath: c.headingPath });
           });
+          // Normalization is synchronous across documents, so the interval can't renew the lease here.
+          this.renewLock(sourceId);
         })();
         passageCount += chunks.length;
         normalizedDocs.push(entry);
@@ -1006,7 +1010,12 @@ export class Docify {
       const embedStart = performance.now();
       // The embedding input is the heading path plus the text, so a vector is reused only when both match
       // and it came from a finished generation of the same provider, model and size.
-      const reused = this.db.transaction(() => this.reuseVectors(genId)).immediate();
+      const reused = this.db.transaction(() => {
+        const copied = this.reuseVectors(genId);
+        // A recovery waiting for this write lock must see a fresh heartbeat when it gets the lock.
+        this.renewLock(sourceId);
+        return copied;
+      }).immediate();
       const todo = all.filter((p) => !reused.has(p.rowid));
       if (reused.size) this.logs.append(sourceId, `Reused ${reused.size} of ${all.length} embeddings from earlier generations`);
       await checkpoint("embed", `${reused.size}/${all.length}`);
