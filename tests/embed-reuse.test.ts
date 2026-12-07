@@ -1,4 +1,4 @@
-import { test, expect, afterAll } from "bun:test";
+import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newDocify, tempDir, writeDocs } from "./helpers.ts";
@@ -78,6 +78,48 @@ test("prepare embeds only passages without a matching earlier vector", async () 
   expect(sent).toHaveLength(0);
   d.close();
 });
+
+for (const slowPhase of ["normalize", "reuse"] as const) {
+  test(`another writer cannot recover a live generation after slow ${slowPhase}`, async () => {
+    const writer = setup();
+    const observer = newDocify(writer.config.home);
+    const dir = tempDir("docify-src-");
+    homes.push(dir);
+    const id = "lib@1";
+    try {
+      writeDocs(dir, { "a.md": "# Setup\n\nKeep this embedding.\n" });
+      writer.addSource({ library: "lib", version: "1", kind: "local", locator: dir });
+      const first = await writer.prepare(id);
+      writeDocs(dir, { "b.md": "# Update\n\nEmbed this new passage.\n" });
+
+      // Advance the clock without giving the interval heartbeat a turn. A write during
+      // the slow phase must keep the lease fresh until the competing recovery checks it.
+      const start = Date.now();
+      setSystemTime(new Date(start));
+      let embeds = 0;
+      let recovered: number | undefined;
+      const next = await writer.prepare(id, { onPhase(phase) {
+        if (phase === "embed") embeds++;
+        if (slowPhase === "normalize" ? phase === "normalize" : phase === "embed" && embeds === 1) {
+          setSystemTime(new Date(start + 45_000));
+        }
+        if (phase === "embed" && embeds === (slowPhase === "normalize" ? 1 : 2)) {
+          setSystemTime(new Date(start + 65_000));
+          expect(observer.requireSource(id).active_generation).toBe(first.generationId);
+          recovered = observer.recoverInterrupted();
+        }
+      } });
+      expect(recovered).toBe(0);
+      expect(observer.requireSource(id).active_generation).toBe(next.generationId);
+      expect(next.stats.embedReused).toBe(1);
+      expect(vectorsOf(writer, next.generationId).size).toBe(2);
+    } finally {
+      setSystemTime();
+      observer.close();
+      writer.close();
+    }
+  });
+}
 
 test("vectors from another embedding model are not reused", async () => {
   const lib = writeDocs(join(tempDir("docify-src-"), "lib"), { "a.md": "# A\n\n## Install\n\nRun the installer.\n" });
