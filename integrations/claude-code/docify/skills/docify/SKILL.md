@@ -17,6 +17,10 @@ Before searching, call `docs_sources` with the library name, for example `{"quer
 
 To find a collection by topic, pass `query`, for example `{"query":"docs for Apple"}`. Discovery reuses saved collection summaries and returns source ids; pass the selected id in `docs_search.sources` or to `docs_outline`. A summary is a discovery hint, not cited evidence. If no collection matches, list all sources without `query`. `docs_sources` also lists source groups, named sets of sources an operator defined (for example `frontend` or `apple`). To search every source of a group, pass its name in `groups` to `docs_search` or `docs_scope` instead of listing ids; `groups` and `sources` together search their union. An unknown group name returns `source_unknown` with the registered names. A source may show a display title next to its id; cite and filter by the id, never the title. Operators generate summaries explicitly with `docify summarize <source-id>` using the configured OpenAI-compatible graph provider; tools never generate them.
 
+## Docify HTTP API
+
+For Docify's own endpoints and request formats, see the [HTTP API documentation](https://docify.raqz.link/api/docs). For direct requests to `https://docify.raqz.link/api/` in token mode, read `DOCIFY_TOKEN` from the environment and send its value in the `X-Docify-Token: $DOCIFY_TOKEN` header. If the variable is missing or empty, ask the user to set it locally, not to paste it into chat. Never log the value or forward the header to another origin. Account-based deployments use a session cookie instead; MCP authentication is separate.
+
 ## Choose a tool
 
 - **Exact string** (config key, flag, error, code): `docs_grep` with `{"pattern":"SQLITE_FCNTL_PERSIST_WAL","sources":["<exact id>"]}`. This is literal matching, not regex or semantic search. Narrow noisy results with `path_prefix` or `path_globs`. Continue with the returned `cursor` and the same filters if you need all matches; a partial scan is not evidence of absence. `>` marks a matching line, not context. Open a `match clipped` hit before quoting it.
