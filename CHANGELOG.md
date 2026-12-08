@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.1 (2026-12-08)
+
+### Features
+
+- feat: let local sources include code and config files
+- feat: parse more code formats and write index files per generation
+- feat: add Download Source button that includes the graph when present
+- feat: download a source as a Markdown archive, optionally with its graph
+
+### Fixes
+
+- fix: renew prepare leases during synchronous indexing
+- fix: drop ambiguous extensions and the VB.NET parser
+
+### Other
+
+- docs: explain HTTP API authentication in the Docify skill
+
 ## 0.4.0 (2026-12-04)
 
 ### Features
