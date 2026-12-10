@@ -280,14 +280,17 @@ export function unstageText(markdown: string, fileToPath: Map<string, string>): 
 }
 
 // Clusters a copy of the extracted graph without a model (--no-label) and has Graphify write its
-// wiki from it. The copy keeps the extraction's graph.json and cache unclustered.
+// wiki from it. The copy keeps the extraction's graph.json and cache unclustered. The copy stays
+// outside graphify-out/: loading dedups the raw nodes, and Graphify's shrink guard would then refuse
+// to overwrite its own input.
 export async function buildGraphWiki(config: DocifyConfig, work: string, graphJsonText: string, fileToPath: Map<string, string>, signal?: AbortSignal): Promise<Map<string, string>> {
   const dir = join(work, "wiki-build");
   rmSync(dir, { recursive: true, force: true });
-  mkdirSync(join(dir, "graphify-out"), { recursive: true });
-  writeFileSync(join(dir, "graphify-out", "graph.json"), graphJsonText);
+  mkdirSync(dir, { recursive: true });
+  const input = join(dir, "extracted.json");
+  writeFileSync(input, graphJsonText);
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "", LANG: "en_US.UTF-8", PYTHONUNBUFFERED: "1" };
-  for (const args of [["cluster-only", dir, "--no-viz", "--no-label"], ["export", "wiki", "--graph", join(dir, "graphify-out", "graph.json")]]) {
+  for (const args of [["cluster-only", dir, "--graph", input, "--no-viz", "--no-label"], ["export", "wiki", "--graph", join(dir, "graphify-out", "graph.json")]]) {
     const proc = Bun.spawn([config.graphifyBin, ...args], { env, cwd: dir, stdout: "pipe", stderr: "pipe", signal, timeout: 300_000 });
     const [code, out, err] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     if (code !== 0) throw new GraphProviderError(`graphify ${args[0]} exited ${code}: ${(out + err).trim().split("\n").slice(-4).join("\n")}`);
