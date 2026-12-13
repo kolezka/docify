@@ -9,12 +9,26 @@
     "retrieval",
     "mcp"
   ],
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Docify MCP URL",
+      "description": "The /mcp endpoint of a running Docify service, such as https://<domain>/mcp.",
+      "default": "http://127.0.0.1:4747/mcp"
+    },
+    "token": {
+      "type": "string",
+      "title": "Docify MCP token",
+      "description": "A personal key from Account in the service's web UI, or one token from the service's DOCIFY_MCP_TOKENS (the token only, not name:token).",
+      "sensitive": true
+    }
+  },
   "mcpServers": {
     "docify": {
       "type": "http",
-      "url": "${DOCIFY_MCP_URL:-http://127.0.0.1:4747/mcp}",
+      "url": "${user_config.url}",
       "headers": {
-        "Authorization": "Bearer ${DOCIFY_MCP_TOKEN}"
+        "Authorization": "Bearer ${user_config.token}"
       }
     }
   },
