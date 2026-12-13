@@ -413,10 +413,20 @@ claude plugin install docify@docify-local
 # remove: claude plugin uninstall docify@docify-local && claude plugin marketplace remove docify-local
 ```
 
-The Claude Code plugin does not start Docify. It connects to a running Docify service over HTTP (see MCP over HTTP below), local or remote. Set these in the environment of the `claude` process, for example in your shell profile or under `env` in Claude Code's `settings.json`, then restart Claude Code:
+The Claude Code plugin does not start Docify. It connects to a running Docify service over HTTP (see MCP over HTTP below), local or remote. It has two options, declared as `userConfig` in its `plugin.json`:
 
-- `DOCIFY_MCP_TOKEN`: the token for this client. Either a personal key you made under Account in the service's web UI (when it has user accounts), or one of the tokens in the service's `DOCIFY_MCP_TOKENS` (the token only, not `name:token`).
-- `DOCIFY_MCP_URL`: the service's `/mcp` endpoint, such as `https://<domain>/mcp`. Defaults to `http://127.0.0.1:4747/mcp`.
+- `token`: the token for this client. Either a personal key you made under Account in the service's web UI (when it has user accounts), or one of the tokens in the service's `DOCIFY_MCP_TOKENS` (the token only, not `name:token`). It is marked sensitive, so Claude Code keeps it in the macOS Keychain (or `~/.claude/.credentials.json` where there is none), not in `settings.json`.
+- `url`: the service's `/mcp` endpoint, such as `https://<domain>/mcp`. Defaults to `http://127.0.0.1:4747/mcp`.
+
+`/plugin install` in a session asks for them. After `claude plugin install` in a shell, run `/plugin configure docify@docify-local` in Claude Code, or save them from the shell (Claude Code 2.1.285 or later). Options left out of the JSON keep their saved values:
+
+```bash
+claude plugin configure docify@docify-local                  # lists the options and which are set
+claude plugin configure docify@docify-local --values-stdin < values.json
+# values.json: {"url": "https://<domain>/mcp", "token": "<token>"}; delete it afterwards
+```
+
+Restart Claude Code after changing them. The plugin no longer reads `DOCIFY_MCP_URL` or `DOCIFY_MCP_TOKEN`; if you set them for an older version, move the values into the options. The DeepSeek Harness adapter below still uses those variables.
 
 `claude mcp list` shows `plugin:docify:docify: <url> (HTTP) - ✔ Connected` when it works. A wrong token shows HTTP 401, and an unreachable service shows a connection error; in both cases the `docs_*` tools are not registered. Do not commit the token.
 
@@ -656,7 +666,7 @@ The tests use no network and no LLM, but most need the bge-small model from `doc
 | `DOCIFY_TRUST_PROXY` | `1` takes the client IP from `X-Forwarded-For`; only behind a proxy |
 | `LITELLM_BASE_URL`, `LITELLM_API_KEY` | Graph provider and `openai` embeddings, by default |
 | `DOCIFY_MCP_URL` | DSH client endpoint; defaults to `http://127.0.0.1:4747/mcp` |
-| `DOCIFY_MCP_TOKEN` | Client bearer token: a personal key from the Account view, or one token in the service's `DOCIFY_MCP_TOKENS` |
+| `DOCIFY_MCP_TOKEN` | DSH client bearer token: a personal key from the Account view, or one token in the service's `DOCIFY_MCP_TOKENS` |
 
 `.env.example` lists them with their defaults. Copy it to `.env` for commands run from the checkout root (`bun src/cli.ts`, `bun test`, `make serve`); Bun reads `.env` only from the current directory, so a linked `docify` elsewhere, and the MCP server need the variables in their own environment.
 
