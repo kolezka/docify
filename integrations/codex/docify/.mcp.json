@@ -2,7 +2,7 @@
   "mcpServers": {
     "docify": {
       "command": "docify",
-      "args": ["mcp", "--require", "0.4.1"]
+      "args": ["mcp", "--require", "0.5.0"]
     }
   }
 }

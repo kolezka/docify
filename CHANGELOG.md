@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 (2026-12-13)
+
+### Features
+
+- feat: configure the Claude Code plugin through userConfig
+
+### Fixes
+
+- fix: keep the graph wiki copy outside graphify-out
+
 ## 0.4.1 (2026-12-08)
 
 ### Features
