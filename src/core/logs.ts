@@ -21,7 +21,9 @@ export interface LogEntry {
   hasResponse?: boolean; // the response text can be read from /api/logs/{seq}/response
   truncated?: boolean; // the stored response was cut at AGENT_RESPONSE_BYTES
 }
-export interface LogPage { lines: LogEntry[]; cursor: number; capped: boolean }
+// cursor is the last line of this page; latest is the newest seq in the whole buffer, whatever the
+// filter, so a live view can follow from there instead of replaying older non-matching lines.
+export interface LogPage { lines: LogEntry[]; cursor: number; capped: boolean; latest: number }
 export interface AgentRequest { tool: string; summary: string; status: string; tokens: number; client: string | null; response: string; error: boolean }
 export const LOG_LIMIT = 10_000;
 const MAX_LINE = 8192;
@@ -30,12 +32,13 @@ const MAX_LINE = 8192;
 export const AGENT_RESPONSE_BYTES = 64 * 1024;
 export const AGENT_RESPONSE_LIMIT = 500;
 const TRUNCATED_MARK = "\n[truncated by Docify: the response was longer than 64 KiB]";
+const SUMMARY_CHARS = 300;
 
-// Cuts at a byte bound without splitting a UTF-8 sequence.
+// Cuts at a byte bound without splitting a UTF-8 sequence; the mark fits inside the bound.
 function capBytes(text: string, max: number): { text: string; truncated: boolean } {
   const bytes = new TextEncoder().encode(text);
   if (bytes.length <= max) return { text, truncated: false };
-  let end = max;
+  let end = max - new TextEncoder().encode(TRUNCATED_MARK).length;
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
   return { text: new TextDecoder().decode(bytes.subarray(0, end)) + TRUNCATED_MARK, truncated: true };
 }
@@ -94,7 +97,9 @@ export class LogStore {
   appendAgent(entry: AgentRequest) {
     this.write((db) => {
       const config = this.config();
-      const summary = redactLog(entry.summary, config).replace(/\s+/g, " ").trim();
+      // Redact before clipping: a cut through a secret leaves a prefix no pattern matches.
+      const whole = redactLog(entry.summary, config).replace(/\s+/g, " ").trim();
+      const summary = whole.length > SUMMARY_CHARS ? `${whole.slice(0, SUMMARY_CHARS - 1)}…` : whole;
       const client = entry.client === null ? null : redactLog(entry.client, config).replace(/\s+/g, " ").slice(0, 200);
       const response = capBytes(redactLog(entry.response, config), AGENT_RESPONSE_BYTES);
       const line = `${entry.tool}${summary ? ` ${summary}` : ""}: ${entry.status}, ${entry.tokens} tokens${client ? ` (${client})` : ""}`;
@@ -119,11 +124,20 @@ export class LogStore {
             seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, source TEXT NOT NULL,
             stream TEXT NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL
           )`);
-          // Added later: a logs.sqlite from an older version gains the columns in place.
-          const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(logs)").all().map((c) => c.name));
-          for (const [name, type] of [["kind", "TEXT"], ["detail", "TEXT"], ["response", "TEXT"]] as const) {
-            if (!columns.has(name)) db.run(`ALTER TABLE logs ADD COLUMN ${name} ${type}`);
-          }
+          // Added later: a logs.sqlite from an older version gains the columns in place. The check
+          // and the ALTERs hold the write lock, so a second writer cannot add a column in between;
+          // a column that exists anyway (an older writer without the lock) is already migrated.
+          db.transaction(() => {
+            const columns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(logs)").all().map((c) => c.name));
+            for (const [name, type] of [["kind", "TEXT"], ["detail", "TEXT"], ["response", "TEXT"]] as const) {
+              if (columns.has(name)) continue;
+              try {
+                db.run(`ALTER TABLE logs ADD COLUMN ${name} ${type}`);
+              } catch (err) {
+                if (!String(err instanceof Error ? err.message : err).includes("duplicate column name")) throw err;
+              }
+            }
+          }).immediate();
           this.writer = db;
         } catch (err) { db.close(); throw err; }
       }
@@ -144,7 +158,7 @@ export class LogStore {
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1 || after !== 0)) throw new RangeError("invalid backward log cursor");
     if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError("invalid log cursor or limit");
     const file = join(this.config().home, "logs.sqlite");
-    if (!existsSync(file)) return { lines: [], cursor: after, capped: false, ...(before !== undefined && { hasOlder: false }) };
+    if (!existsSync(file)) return { lines: [], cursor: after, capped: false, latest: 0, ...(before !== undefined && { hasOlder: false }) };
     let db: Database | undefined;
     try {
       db = new Database(file, { readonly: true, strict: true });
@@ -162,17 +176,31 @@ export class LogStore {
           where.push(`level IN (${levels.map(() => "?").join(", ")})`);
           args.push(...levels);
         }
-        if (filter.q !== undefined) { where.push("(instr(lower(text), lower(?)) > 0 OR instr(lower(source), lower(?)) > 0)"); args.push(filter.q, filter.q); }
         if (filter.kind === "agent") where.push(agent ? "kind = 'agent'" : "0");
         else if (filter.kind === "other" && agent) where.push("kind IS NULL");
         const and = where.length ? ` AND ${where.join(" AND ")}` : "";
         // capped means the buffer dropped lines, so it reads the whole table; hasOlder means more
         // lines match this filter, so it reads only those.
-        const first = db!.query<{ seq: number | null }, []>("SELECT MIN(seq) AS seq FROM logs").get()!.seq;
-        const firstMatch = and ? db!.query<{ seq: number | null }, (string | number)[]>(`SELECT MIN(seq) AS seq FROM logs WHERE 1 = 1${and}`).get(...args)!.seq : first;
+        // The text filter runs here, not in SQL: SQLite's lower() folds ASCII only, and the web UI
+        // matches with toLowerCase(). The buffer holds at most LOG_LIMIT lines.
+        const needle = filter.q?.toLowerCase();
+        const matches = (row: { text: string; source: string }) => needle === undefined ||
+          (typeof row.text === "string" && row.text.toLowerCase().includes(needle)) || (typeof row.source === "string" && row.source.toLowerCase().includes(needle));
+        const take = <T extends { text: string; source: string }>(rows: Iterable<T>, n: number): T[] => {
+          const out: T[] = [];
+          for (const row of rows) {
+            if (!matches(row)) continue;
+            out.push(row);
+            if (out.length >= n) break;
+          }
+          return out;
+        };
+        const { first, last } = db!.query<{ first: number | null; last: number | null }, []>("SELECT MIN(seq) AS first, MAX(seq) AS last FROM logs").get()!;
         const rows = before !== undefined
-          ? db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq < ?${and} ORDER BY seq DESC LIMIT ?`).all(before, ...args, limit).reverse()
-          : db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq > ?${and} ORDER BY seq LIMIT ?`).all(after, ...args, limit);
+          ? take(db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq < ?${and} ORDER BY seq DESC`).iterate(before, ...args), limit).reverse()
+          : take(db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq > ?${and} ORDER BY seq`).iterate(after, ...args), limit);
+        const olderMatch = () => !!rows.length &&
+          take(db!.query<{ seq: number; text: string; source: string }, (string | number)[]>(`SELECT seq, text, source FROM logs WHERE seq < ?${and} ORDER BY seq DESC`).iterate(rows[0]!.seq, ...args), 1).length > 0;
         const lines = rows.map((row) => {
           if (!Number.isSafeInteger(row.seq) || row.seq <= after || typeof row.text !== "string" || typeof row.source !== "string" ||
             !Number.isFinite(Date.parse(row.ts)) || !["stdout", "stderr", "system"].includes(row.stream) || !["info", "warn", "error"].includes(row.level)) {
@@ -180,7 +208,7 @@ export class LogStore {
           }
           return entryOf(row);
         });
-        return { lines, cursor: lines.at(-1)?.seq ?? after, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: !!lines.length && firstMatch !== null && firstMatch < lines[0]!.seq }) };
+        return { lines, cursor: lines.at(-1)?.seq ?? after, latest: last ?? 0, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: olderMatch() }) };
       })();
     } catch {
       throw new LogReadError("Application log history could not be read. Check logs.sqlite and store permissions.");

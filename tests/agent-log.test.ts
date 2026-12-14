@@ -2,14 +2,14 @@
 // stored apart. With logAgentRequests off (the default) a tool call writes nothing.
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createMcpServer } from "../src/mcp/tools.ts";
 import { AGENT_RESPONSE_BYTES, AGENT_RESPONSE_LIMIT, LogStore } from "../src/core/logs.ts";
-import { validateConfigPatch } from "../src/core/config.ts";
+import { loadConfig, validateConfigPatch } from "../src/core/config.ts";
 import { startServer } from "../src/web/server.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
 
@@ -237,4 +237,147 @@ test("with a filter, hasOlder counts only matching lines, and capped still means
   expect(logs.read(0, 10, Number.MAX_SAFE_INTEGER, { source: "missing" })).toMatchObject({ lines: [], hasOlder: false });
   // capped stays on the whole buffer: a filtered read from 0 is not capped while seq 1 is still kept.
   expect(logs.read(0, 10, undefined, { kind: "agent" }).capped).toBe(false);
+});
+
+// Review of PR 108: the flag, redaction order, the cap, the migration and invalid input.
+
+test("a running MCP server follows logAgentRequests saved by another process, without a restart", async () => {
+  const home = tempDir();
+  const writer = newDocify(home);
+  cleanup.push(() => writer.close());
+  writer.saveConfig({ logAgentRequests: true });
+  // A second instance on the same store, as `docify mcp` next to `docify serve`; the flag is not an override.
+  const other = newDocify(home);
+  cleanup.push(() => other.close());
+  const client = await connect(other, home);
+  const ask = async (query: string) => { await client.callTool({ name: "docs_sources", arguments: { query } }); await settle(); };
+  await ask("before-opt-out");
+  writer.saveConfig({ logAgentRequests: false });
+  await ask("after-opt-out");
+  writer.saveConfig({ logAgentRequests: true });
+  await ask("opted-in-again");
+  expect(agentRows(home).map((r) => r.text.split(":")[0])).toEqual(["docs_sources before-opt-out", "docs_sources opted-in-again"]);
+});
+
+test("logAgentRequests in config.json must be a real boolean; a string never turns logging on", async () => {
+  const bad = tempDir();
+  writeFileSync(join(bad, "config.json"), JSON.stringify({ logAgentRequests: "false" }));
+  expect(() => loadConfig(bad)).toThrow(/logAgentRequests must be true or false/);
+  // A server already running when the file gains a string keeps logging off.
+  const home = tempDir();
+  const d = newDocify(home);
+  cleanup.push(() => d.close());
+  const client = await connect(d, home);
+  writeFileSync(join(home, "config.json"), JSON.stringify({ logAgentRequests: "true" }));
+  await client.callTool({ name: "docs_sources", arguments: { query: "string flag" } });
+  await settle();
+  expect(agentRows(home)).toEqual([]);
+});
+
+test("the summary is redacted before it is clipped, so no part of a secret at the cut is stored", async () => {
+  const name = "DOCIFY_TEST_CLIP_SECRET";
+  const secret = "synthetic-clip-secret-0123456789abcdef";
+  const previous = process.env[name];
+  process.env[name] = secret;
+  cleanup.push(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  const home = tempDir();
+  const d = newDocify(home, { logAgentRequests: true, embeddingApiKeyEnv: name });
+  cleanup.push(() => d.close());
+  const client = await connect(d, home);
+  await client.callTool({ name: "docs_sources", arguments: { query: `${"a".repeat(279)}${secret}` } });
+  await settle();
+  const rows = agentRows(home);
+  expect(rows.length).toBe(1);
+  expect(JSON.stringify(rows)).not.toContain(secret.slice(0, 12));
+  expect(rows[0]!.text.length).toBeLessThan(400);
+});
+
+test("a capped response including its mark stays within AGENT_RESPONSE_BYTES", () => {
+  const home = tempDir();
+  const d = newDocify(home);
+  cleanup.push(() => d.close());
+  for (const response of ["X".repeat(AGENT_RESPONSE_BYTES + 1), "é".repeat(AGENT_RESPONSE_BYTES)]) {
+    d.logs.appendAgent({ tool: "docs_open", summary: "cap", status: "ok", tokens: 1, client: null, response, error: false });
+    const seq = d.logs.read(0, 1000).lines.at(-1)!.seq;
+    const stored = d.logs.readResponse(seq)!;
+    expect(stored.truncated).toBe(true);
+    expect(stored.text).toEndWith("[truncated by Docify: the response was longer than 64 KiB]");
+    expect(new TextEncoder().encode(stored.text).length).toBeLessThanOrEqual(AGENT_RESPONSE_BYTES);
+  }
+  // Exactly at the bound is kept whole.
+  d.logs.appendAgent({ tool: "docs_open", summary: "exact", status: "ok", tokens: 1, client: null, response: "Y".repeat(AGENT_RESPONSE_BYTES), error: false });
+  const exact = d.logs.readResponse(d.logs.read(0, 1000).lines.at(-1)!.seq)!;
+  expect([exact.truncated, exact.text.length]).toEqual([false, AGENT_RESPONSE_BYTES]);
+});
+
+const OLD_LOGS = `CREATE TABLE logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, source TEXT NOT NULL, stream TEXT NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL)`;
+
+test("the logs.sqlite migration holds the write lock between its column check and its ALTERs", () => {
+  const home = tempDir();
+  const path = join(home, "logs.sqlite");
+  const old = new Database(path, { create: true });
+  old.run(OLD_LOGS);
+  old.close();
+  const d = newDocify(home);
+  cleanup.push(() => d.close());
+  const run = Database.prototype.run;
+  let otherWriterBlocked: boolean | undefined;
+  Database.prototype.run = function (this: Database, sql: string, ...args: unknown[]) {
+    if (otherWriterBlocked === undefined && sql === "ALTER TABLE logs ADD COLUMN kind TEXT") {
+      // A second connection tries to write while the first is migrating.
+      const other = new Database(path);
+      try {
+        run.call(other, "PRAGMA busy_timeout = 0");
+        run.call(other, "INSERT INTO logs (ts, source, stream, level, text) VALUES ('2026-01-01T00:00:00.000Z', 'other', 'system', 'info', 'other')");
+        otherWriterBlocked = false;
+      } catch { otherWriterBlocked = true; } finally { other.close(); }
+    }
+    return (run as (...a: unknown[]) => unknown).call(this, sql, ...args);
+  } as typeof run;
+  try { d.logs.append("first", "first writer row"); } finally { Database.prototype.run = run; }
+  expect(otherWriterBlocked).toBe(true);
+  expect(d.logs.read().lines.map((l) => l.text)).toEqual(["first writer row"]);
+});
+
+test("a column another writer already added counts as migrated, not as a failed write", () => {
+  const home = tempDir();
+  const path = join(home, "logs.sqlite");
+  const old = new Database(path, { create: true });
+  old.run(OLD_LOGS);
+  old.run("ALTER TABLE logs ADD COLUMN kind TEXT"); // the other writer got this far
+  old.close();
+  const d = newDocify(home);
+  cleanup.push(() => d.close());
+  // The column check sees the table as it was before the other writer's ALTER.
+  const query = Database.prototype.query;
+  let stale = true;
+  Database.prototype.query = function (this: Database, sql: string) {
+    if (stale && sql === "PRAGMA table_info(logs)") {
+      stale = false;
+      return { all: () => ["seq", "ts", "source", "stream", "level", "text"].map((name) => ({ name })) } as never;
+    }
+    return query.call(this, sql);
+  } as typeof query;
+  const errors: unknown[] = [];
+  const error = console.error;
+  console.error = (...a: unknown[]) => { errors.push(a); };
+  try { d.logs.append("first", "row after a concurrent migration"); } finally { Database.prototype.query = query; console.error = error; }
+  expect(stale).toBe(false);
+  expect(errors).toEqual([]);
+  expect(d.logs.read().lines.map((l) => l.text)).toEqual(["row after a concurrent migration"]);
+});
+
+test("a tool call refused for invalid arguments is logged too", async () => {
+  const { home, d } = await store(true);
+  const client = await connect(d, home);
+  const before = agentRows(home).length;
+  const r = await client.callTool({ name: "docs_sources", arguments: { query: "" } });
+  expect(r.isError).toBe(true);
+  await settle();
+  const rows = agentRows(home);
+  expect(rows.length).toBe(before + 1);
+  const last = rows.at(-1)!;
+  expect(JSON.parse(last.detail)).toMatchObject({ tool: "docs_sources", status: "invalid_input" });
+  expect(last.response).toBe(textOf(r));
+  expect(d.logs.read(0, 1000).lines.at(-1)!.level).toBe("error");
 });

@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } 
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { openDb, openQueryDb, nowIso, SCHEMA_VERSION } from "./db.ts";
-import { loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
+import { configFilePath, loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
 import { normalize } from "./normalize.ts";
@@ -353,6 +353,28 @@ export class Docify {
 
   get config(): DocifyConfig {
     return this.current;
+  }
+
+  // logAgentRequests as config.json says now: `docify mcp` runs for hours next to a `docify serve`
+  // where an administrator may turn it off. Re-read only when the file changes; unreadable is off.
+  private agentLogFlag?: { stamp: string; on: boolean };
+  logAgentRequestsNow(): boolean {
+    if ("logAgentRequests" in this.overrides) return this.overrides.logAgentRequests === true;
+    let stamp = "missing";
+    try {
+      const st = statSync(configFilePath(this.current.home), { bigint: true });
+      stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+    } catch {}
+    if (this.agentLogFlag?.stamp !== stamp) {
+      let on = false;
+      try {
+        on = loadConfig(this.current.home).logAgentRequests === true;
+      } catch (err) {
+        console.error(`docify: agent request logging is off: ${err instanceof Error ? err.message : err}`);
+      }
+      this.agentLogFlag = { stamp, on };
+    }
+    return this.agentLogFlag.on;
   }
 
   close() {

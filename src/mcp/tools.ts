@@ -21,9 +21,6 @@ export interface McpHooks {
   client?: string;
 }
 
-const SUMMARY_CHARS = 300;
-const one = (text: string) => text.replace(/\s+/g, " ").trim();
-const clipText = (text: string) => (text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS - 1)}…` : text);
 
 // One line for "what was searched": the sources named, else the library and version.
 export function scopeText(filter: { sources?: string[]; groups?: string[]; library?: string; version?: string }): string | null {
@@ -46,13 +43,43 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
     content: [{ type: "text" as const, text: err instanceof DocifyError ? `error (${err.code}): ${err.message}` : `error: ${String(err)}` }],
   });
 
-  // Every tool goes through here. With logAgentRequests on, the call is logged after the
-  // response is handed back, so counting tokens and the write never delay the answer, and a
-  // failed write is swallowed by LogStore. With it off nothing is written.
+  // With logAgentRequests on, a call is logged after the response is handed back, so counting
+  // tokens and the write never delay the answer, and a failed write is swallowed by LogStore.
+  // The flag is read per call, so turning it off elsewhere takes effect here without a restart.
+  // LogStore redacts the summary before it clips it.
+  type Result = { isError?: boolean; content: { type: "text"; text: string }[] };
+  const logCall = (tool: string, summarize: () => string, status: string, result: Result) => {
+    if (!docify.logAgentRequestsNow()) return;
+    const text = result.content[0]!.text;
+    const client = server.server.getClientVersion()?.name ?? hooks.client ?? null;
+    setTimeout(() => {
+      // Off the request: an exception here would be uncaught and could stop the server.
+      try {
+        let summary = "";
+        try { summary = summarize(); } catch {}
+        docify.logs.appendAgent({ tool, summary, status, tokens: countTokens(text), client, response: text, error: !!result.isError });
+      } catch {}
+    }, 0);
+  };
+
+  // The SDK checks arguments against the input schema before a tool runs and answers a failure
+  // itself, so a refused call is logged here; that answer is the same text the client gets.
+  const sdk = server as unknown as { validateToolInput: (tool: unknown, args: unknown, name: string) => Promise<unknown> };
+  const validate = sdk.validateToolInput.bind(server);
+  sdk.validateToolInput = async (tool, args, name) => {
+    try {
+      return await validate(tool, args, name);
+    } catch (err) {
+      logCall(name, () => "invalid arguments", "invalid_input", { isError: true, content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }] });
+      throw err;
+    }
+  };
+
+  // Every tool goes through here.
   type Outcome = { text: string; status: string };
   const answer = <A>(tool: string, summarize: (args: A) => string, run: (args: A) => Outcome | Promise<Outcome>, onError: (err: unknown) => unknown = (err) => err) =>
     async (args: A) => {
-      let result: { isError?: boolean; content: { type: "text"; text: string }[] };
+      let result: Result;
       let status: string;
       try {
         const out = await run(args);
@@ -63,18 +90,7 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
         result = fail(err);
         status = err instanceof DocifyError ? err.code : "error";
       }
-      if (docify.config.logAgentRequests) {
-        const text = result.content[0]!.text;
-        const client = server.server.getClientVersion()?.name ?? hooks.client ?? null;
-        setTimeout(() => {
-          // Off the request: an exception here would be uncaught and could stop the server.
-          try {
-            let summary = "";
-            try { summary = clipText(one(summarize(args))); } catch {}
-            docify.logs.appendAgent({ tool, summary, status, tokens: countTokens(text), client, response: text, error: !!result.isError });
-          } catch {}
-        }, 0);
-      }
+      logCall(tool, () => summarize(args), status, result);
       return result;
     };
 
