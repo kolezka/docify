@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.6.0 (2026-12-14)
+
+### Features
+
+- feat: serve Geist and Geist Mono from the web UI origin
+- feat: report the newest log seq apart from the filtered cursor
+- feat(web): filter logs on the server and poll the prepare queue
+- feat(web): place graph labels and reach with the renderer's helpers
+- feat: accept a comma list of levels in GET /api/logs
+- feat(web): rebuild the shell and views as the HIG split view
+- feat(web): add shadcn-svelte components and backend-backed UI helpers
+- feat(web): add pure UI logic for sidebar views, groups and log filters
+- feat: add backend routes for the HIG split web UI
+- feat: give the graph renderer the v11 look and feel
+- feat: hold graph groups together in the 3D layout
+
+### Fixes
+
+- fix: mark unreadable generation stats per row instead of hiding them
+- fix: keep the crawl progress line short enough for the sidebar row
+- fix(web): split the source toolbar into a primary action and a More menu
+- fix(web): settings rows, number fields and pop-up buttons per mockup
+- fix(web): show library names in the Logs source column
+- fix(web): align the Graph legend and inspector lists with the mockup
+- fix(web): match source rows and Search toolbar to the v11 mockup
+- fix: name the Continue and Start Over buttons in the group plan
+- fix: offer Pause in the sidebar menu of a running crawl
+- fix: count fetched pages in a running crawl's progress line
+- fix: show a group refusal message on its own line
+- fix: word crawl_saved refusals in the web UI with its own buttons
+- fix: label the sidebar prepare item Continue for any saved crawl
+- fix: let Enter in the New Key dialog create the key
+- fix: redact the Crawl4AI and Browserless keys in logs
+- fix: check the queued registration when the worker takes the lease
+- fix: skip unreadable saved crawls in the group update preview
+- fix: let only the newest queue read publish in the web UI
+- fix: refuse empty generation stats in the documents list
+- fix: redact credentials named in the live config of a running server
+- fix: say no matching lines when a log filter matches nothing
+- fix: start filtered live logs after the newest line, not the last match
+- fix: keep the group queue and document list consistent with the store
+- fix: honour the agent log opt-out live and tighten what it stores
+- fix: address PR 108 web UI review findings
+- fix: compute hasOlder from lines that match the log filter
+
+### Other
+
+- docs: describe redaction with live credential variable names
+- test: report latest 0 for an empty logs table
+- docs: describe the new Logs view and the agent request log
+- refactor: delete the unused log-viewer module
+- test(web): check the bundle for the new theme and component classes
+- build: add bits-ui 2.22.0 for the shadcn-svelte components
+- docs: add the HIG split view design system and approved draft
+
 ## 0.5.0 (2026-12-13)
 
 ### Features
