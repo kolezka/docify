@@ -55,12 +55,13 @@ export interface PlanRow {
   also: string[];
 }
 
-export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean): PlanRow[] {
+// `waiting` holds the ids in the prepare queue. Retry failed takes failed and stopped sources, as the server does.
+export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean, waiting: ReadonlySet<string> = new Set()): PlanRow[] {
   return groupMembers(list, group)
-    .filter((s) => !failedOnly || s.state === "failed")
+    .filter((s) => !failedOnly || s.state === "failed" || s.state === "stale")
     .map((s) => {
       const also = s.groups.filter((g) => g !== group);
-      const st = rowStatus(s);
+      const st = rowStatus(s, waiting.has(s.id));
       if (st === "preparing") return { id: s.id, run: false, text: "Skipped: already preparing", tone: "muted", also };
       if (st === "waiting") return { id: s.id, run: false, text: "Skipped: already waiting", tone: "muted", also };
       if (st === "failed") return { id: s.id, run: true, text: "Will prepare · failed last time", tone: "bad", also };
@@ -70,26 +71,30 @@ export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean
     });
 }
 
-// The server's answer to POST /api/groups/{name}/prepare, read defensively: the route is new, and a
-// shape this page does not know is reported as such instead of as "nothing happened".
+// The server's answer to POST /api/groups/{name}/prepare. A shape this page does not know is reported
+// as such (null) instead of as "nothing happened".
 export interface GroupOutcome {
   id: string;
-  outcome: string;
+  outcome: "queued" | "skipped" | "refused";
+  position?: number;
   message?: string;
 }
 export function parseGroupOutcome(value: unknown): GroupOutcome[] | null {
-  const rows = Array.isArray(value) ? value : value && typeof value === "object" ? ((value as Record<string, unknown>).sources ?? (value as Record<string, unknown>).results) : null;
+  const rows = value && typeof value === "object" ? (value as { sources?: unknown }).sources : null;
   if (!Array.isArray(rows)) return null;
   const out: GroupOutcome[] = [];
   for (const r of rows) {
     if (!r || typeof r !== "object") return null;
     const o = r as Record<string, unknown>;
-    const id = typeof o.id === "string" ? o.id : typeof o.source === "string" ? o.source : null;
-    const outcome = typeof o.outcome === "string" ? o.outcome : typeof o.status === "string" ? o.status : null;
-    if (!id || !outcome) return null;
-    out.push({ id, outcome, ...(typeof o.message === "string" ? { message: o.message } : typeof o.error === "string" ? { message: o.error } : {}) });
+    if (typeof o.id !== "string" || (o.outcome !== "queued" && o.outcome !== "skipped" && o.outcome !== "refused")) return null;
+    out.push({ id: o.id, outcome: o.outcome, ...(typeof o.position === "number" ? { position: o.position } : {}), ...(typeof o.error === "string" ? { message: o.error } : {}) });
   }
   return out;
+}
+
+export function outcomeText(o: GroupOutcome): string {
+  if (o.outcome === "queued") return o.position === 1 ? "Queued · runs first" : o.position ? `Queued · ${o.position} in line` : "Queued";
+  return o.outcome === "skipped" ? "Skipped" : "Refused";
 }
 
 // Group chips editor: suggestions for the typed text, or why it cannot be a group.

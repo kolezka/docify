@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addGroup, groupPlan, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
+import { addGroup, groupPlan, outcomeText, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
 import { filterChips, filterLog, isFiltered, levelCounts, logSources, newSince, NO_FILTER, tokensText, type LogRow } from "../src/web/lib/log-filter.ts";
 import { adjacency, placeLabels, reach } from "../src/web/lib/inspector-graph.ts";
 import { groupSummary, homeGroup, otherGroups, parseView, pickSelectedRow, viewSections } from "../src/web/lib/sidebar-groups.ts";
@@ -79,16 +79,19 @@ describe("sidebar sections", () => {
 });
 
 describe("source rows", () => {
-  test("paused beats the API state; a queued state reads as waiting", () => {
+  test("paused beats the API state; a source in the queue waits unless it already prepares", () => {
     const held = { status: "ok" as const, held: true, pages: 199, startedAt: "2026-12-13T10:00:00Z" };
     expect(rowStatus(source("a", [], { state: "stale", savedCrawl: held }))).toBe("paused");
-    expect(rowStatus(source("a", [], { state: "queued" as SourceInfo["state"] }))).toBe("waiting");
+    expect(rowStatus(source("a", [], { state: "failed" }), true)).toBe("waiting");
+    expect(rowStatus(source("a", [], { state: "preparing" }), true)).toBe("preparing");
     expect(rowStatus(source("a", [], { state: "failed" }))).toBe("failed");
+    expect(rowDetail(source("a", []), "2 in queue, after kotlin-core").text).toBe("Waiting · 2 in queue, after kotlin-core");
   });
 
   test("the second line shows progress, passages or the failing phase", () => {
     expect(rowDetail(source("a", [], { state: "preparing", latest: { id: 2, status: "staging", phase: "embed", progress: "1240/4063", error: null, startedAt: "", finishedAt: null } }))).toMatchObject({ text: "embed 1240/4063", progress: 1240 / 4063, busy: true });
     expect(rowDetail(source("a", [], { state: "preparing", latest: { id: 2, status: "staging", phase: "collect", progress: null, error: null, startedAt: "", finishedAt: null } }))).toMatchObject({ text: "collect starting", progress: null });
+    expect(rowDetail(source("a", [], { state: "preparing", latest: { id: 2, status: "staging", phase: "graph", progress: "chunk 3", error: null, startedAt: "", finishedAt: null } }))).toMatchObject({ text: "graph chunk 3", progress: null });
     expect(rowDetail(source("a", []))).toMatchObject({ text: "12 passages", mono: true });
     expect(rowDetail(source("a", [], { state: "failed", latest: { id: 2, status: "failed", phase: "graph", progress: null, error: "x", startedAt: "", finishedAt: null } }))).toMatchObject({ text: "Failed in graph extraction", tone: "bad" });
     expect(failedIn(null)).toBe("Failed");
@@ -117,23 +120,28 @@ describe("groups", () => {
     expect(scopeBody("", list)).toEqual({});
   });
 
-  test("update plan skips a preparing member; retry failed takes only failed ones", () => {
+  test("update plan skips preparing and waiting members; retry failed takes failed and stopped ones", () => {
     expect(groupPlan(list, "kotlin", false).map((p) => [p.id, p.run, p.text])).toEqual([
       ["kmp", false, "Skipped: already preparing"],
       ["api", true, "Will prepare · failed last time"],
     ]);
     expect(groupPlan(list, "kotlin", true).map((p) => p.id)).toEqual(["api"]);
+    expect(groupPlan([...list, source("old", ["kotlin"], { state: "stale" })], "kotlin", true).map((p) => p.id)).toEqual(["api", "old"]);
+    expect(groupPlan(list, "kotlin", false, new Set(["api"])).find((p) => p.id === "api")?.text).toBe("Skipped: already waiting");
     expect(groupPlan(list, "mobile", false).find((p) => p.id === "apple")?.also).toEqual(["design"]);
   });
 
-  test("group outcomes are read from known shapes; an unknown shape is null, not empty", () => {
-    expect(parseGroupOutcome({ sources: [{ id: "a", outcome: "queued" }, { source: "b", status: "skipped", error: "busy" }] })).toEqual([
-      { id: "a", outcome: "queued" },
-      { id: "b", outcome: "skipped", message: "busy" },
+  test("group outcomes are read from the server's shape; an unknown shape is null, not empty", () => {
+    const parsed = parseGroupOutcome({ group: "kotlin", sources: [{ id: "a", outcome: "queued", position: 1 }, { id: "b", outcome: "refused", code: "crawl_saved", error: "b has saved pages" }] });
+    expect(parsed).toEqual([
+      { id: "a", outcome: "queued", position: 1 },
+      { id: "b", outcome: "refused", message: "b has saved pages" },
     ]);
+    expect(parsed!.map(outcomeText)).toEqual(["Queued · runs first", "Refused"]);
+    expect(outcomeText({ id: "c", outcome: "queued", position: 3 })).toBe("Queued · 3 in line");
     expect(parseGroupOutcome({ ok: true })).toBeNull();
-    expect(parseGroupOutcome({ sources: [{ id: "a" }] })).toBeNull();
-    expect(parseGroupOutcome([])).toEqual([]);
+    expect(parseGroupOutcome({ sources: [{ id: "a", outcome: "done" }] })).toBeNull();
+    expect(parseGroupOutcome({ group: "g", sources: [] })).toEqual([]);
   });
 
   test("chips editor suggests existing groups, offers to create a valid new one and explains an invalid one", () => {
@@ -234,5 +242,23 @@ describe("graph inspector helpers", () => {
     expect(placeLabels([wish(0, 100, 100)], { width: 400, height: 300 }, [{ x: 0, y: 105, w: 200, h: 100 }])[0]).toMatchObject({ x: 70, y: 72 });
     // No room anywhere: left out.
     expect(placeLabels([wish(0, 10, 10)], { width: 20, height: 20 }, [])).toEqual([]);
+  });
+});
+
+import { documentList, foldersOf } from "../src/web/lib/document-tree.ts";
+
+describe("documents tab", () => {
+  test("documents with counts are used when the server sends them, plain paths otherwise", () => {
+    expect(documentList({ source: "s", generation: 2, paths: ["a.md"], documents: [{ path: "a.md", passages: 4, inGraph: false }] })).toEqual([{ path: "a.md", passages: 4, inGraph: false }]);
+    expect(documentList({ source: "s", generation: 2, paths: ["a.md"] })).toEqual([{ path: "a.md", passages: null, inGraph: null }]);
+  });
+
+  test("folders group by the last slash, a trailing slash stays in the name, and the filter narrows", () => {
+    const docs = documentList({ source: "s", generation: 1, paths: ["guide/a.md", "guide/b.md", "awards/", "index.html"] });
+    expect(foldersOf(docs).map((f) => [f.name, f.files.map((x) => x.name)])).toEqual([
+      ["(top level)", ["awards/", "index.html"]],
+      ["guide", ["a.md", "b.md"]],
+    ]);
+    expect(foldersOf(docs, "B.MD").map((f) => [f.name, f.files.map((x) => x.name)])).toEqual([["guide", ["b.md"]]]);
   });
 });

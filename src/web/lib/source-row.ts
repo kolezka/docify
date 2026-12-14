@@ -6,10 +6,10 @@ import type { ChipTone } from "./ui.ts";
 
 type Row = Pick<SourceInfo, "state" | "savedCrawl" | "latest" | "activeGeneration">;
 
-// The sidebar's reading of a source. "waiting" is a queued source; the API reports it as the state
-// "queued" once the server keeps a prepare queue, and older servers never send it.
-export function rowStatus(s: Row): RowStatus {
-  if ((s.state as string) === "queued") return "waiting";
+// The sidebar's reading of a source. `waiting` comes from the prepare queue (GET /api/queue), not from
+// the source's own state: a queued source is not preparing yet.
+export function rowStatus(s: Row, waiting = false): RowStatus {
+  if (s.state !== "preparing" && waiting) return "waiting";
   if (isPaused(s)) return "paused";
   return s.state;
 }
@@ -45,19 +45,20 @@ export const STATUS_LABEL: Record<RowStatus, string> = {
 };
 
 // The second line of a sidebar row. `progress` is 0..1 while the phase text carries a count.
-export function rowDetail(s: Row): { text: string; tone: "muted" | "warn" | "bad"; mono: boolean; progress: number | null; busy: boolean } {
-  const status = rowStatus(s);
+export function rowDetail(s: Row, queued: string | null = null): { text: string; tone: "muted" | "warn" | "bad"; mono: boolean; progress: number | null; busy: boolean } {
+  const status = rowStatus(s, queued !== null);
   if (status === "preparing") {
     const phase = s.latest?.phase ?? "";
     const progress = fraction(s.latest?.progress);
-    const text = [phase, s.latest?.progress].filter(Boolean).join(" ") || "Starting";
-    return { text: progress === null && phase ? `${phase} starting` : text, tone: "muted", mono: true, progress, busy: true };
+    // The server's progress text as it is; "starting" only while there is none yet.
+    const text = s.latest?.progress ? [phase, s.latest.progress].filter(Boolean).join(" ") : phase ? `${phase} starting` : "Starting";
+    return { text, tone: "muted", mono: true, progress, busy: true };
   }
   if (status === "paused") {
     const pages = s.savedCrawl?.status === "ok" ? ` · ${pagesText(s.savedCrawl.pages)} saved` : "";
     return { text: `Paused${pages}`, tone: "muted", mono: false, progress: null, busy: false };
   }
-  if (status === "waiting") return { text: "Waiting in the queue", tone: "muted", mono: false, progress: null, busy: false };
+  if (status === "waiting") return { text: `Waiting · ${queued}`, tone: "muted", mono: false, progress: null, busy: false };
   if (status === "stale") return { text: "Last update stopped", tone: "warn", mono: false, progress: null, busy: false };
   if (status === "failed") return { text: failedIn(s.latest?.phase), tone: "bad", mono: false, progress: null, busy: false };
   if (status === "not_indexed") return { text: "Not prepared", tone: "muted", mono: false, progress: null, busy: false };
