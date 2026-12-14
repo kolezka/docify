@@ -412,7 +412,7 @@
                 {#if line.level === "warn"}<TriangleAlert size={16} strokeWidth={1.75} aria-hidden="true" /><span class="sr-only">Warning</span>{:else if line.level === "error"}<CircleX size={16} strokeWidth={1.75} aria-hidden="true" /><span class="sr-only">Error</span>{/if}
               </span>
               {#if times}<span class="w-[112px] shrink-0 whitespace-nowrap text-muted-foreground max-sm:w-auto" role="cell" title={line.ts}>{logTime(line.ts)}</span>{/if}
-              <button type="button" class="w-[150px] shrink-0 truncate text-left hover:text-primary hover:underline max-sm:w-auto max-sm:max-w-[160px]" role="cell" title={`Show only ${line.source}`} onclick={() => setFilter({ source: line.source })}>{line.source}</button>
+              <button type="button" class="w-[150px] shrink-0 truncate text-left hover:text-primary hover:underline max-sm:w-auto max-sm:max-w-[160px]" role="cell" title={`Show only ${line.source}`} onclick={() => setFilter({ source: line.source })}>{line.source.replace(/@unknown$/, "")}</button>
               <span class={cn("min-w-0 flex-1 max-sm:basis-full max-sm:pl-7", wrap ? "break-words whitespace-pre-wrap" : "truncate", line.level === "error" ? "text-bad" : line.stream === "system" && "text-muted-foreground")} role="cell">{line.text}</span>
             </div>
           {/if}
