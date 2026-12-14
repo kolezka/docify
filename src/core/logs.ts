@@ -49,7 +49,7 @@ export class LogReadError extends Error {}
 export function redactLog(text: string, config: DocifyConfig | readonly DocifyConfig[]): string {
   const configs: readonly DocifyConfig[] = Array.isArray(config) ? config : [config as DocifyConfig];
   const names = new Set<string | undefined>(["OPENAI_API_KEY", "LITELLM_API_KEY", "DOCIFY_GITHUB_CLIENT_SECRET"]);
-  for (const c of configs) { names.add(c.embeddingApiKeyEnv); names.add(c.graph?.apiKeyEnv); }
+  for (const c of configs) for (const name of [c.embeddingApiKeyEnv, c.graph?.apiKeyEnv, c.crawl4aiApiKeyEnv, c.browserlessApiKeyEnv]) names.add(name);
   let clean = text;
   for (const name of names) {
     const secret = name ? process.env[name] : undefined;

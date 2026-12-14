@@ -410,3 +410,31 @@ test("a running MCP server redacts credentials named in the same save that turne
   expect(stored).not.toContain(secrets.fresh);
   expect(stored).not.toContain(secrets.old);
 });
+
+// Review 2 of PR 108: the crawl service keys are credentials too, under the names the process
+// started with and the names config.json holds now.
+test("log lines redact the Crawl4AI and Browserless keys of the startup and the live config", () => {
+  const home = tempDir();
+  const keys = {
+    DOCIFY_TEST_C4A_START: "synthetic-crawl4ai-startup-key",
+    DOCIFY_TEST_BL_START: "synthetic-browserless-startup-key",
+    DOCIFY_TEST_C4A_LIVE: "synthetic-crawl4ai-live-key",
+    DOCIFY_TEST_BL_LIVE: "synthetic-browserless-live-key",
+  };
+  const previous = Object.keys(keys).map((n) => [n, process.env[n]] as const);
+  Object.assign(process.env, keys);
+  const base = newDocify(home);
+  const startup = { ...base.config, crawl4aiApiKeyEnv: "DOCIFY_TEST_C4A_START", browserlessApiKeyEnv: "DOCIFY_TEST_BL_START" };
+  const live = { ...base.config, crawl4aiApiKeyEnv: "DOCIFY_TEST_C4A_LIVE", browserlessApiKeyEnv: "DOCIFY_TEST_BL_LIVE" };
+  const logs = new LogStore(() => startup, () => [startup, live]);
+  cleanup.push(() => { logs.close(); base.close(); for (const [n, v] of previous) if (v === undefined) delete process.env[n]; else process.env[n] = v; });
+  for (const secret of Object.values(keys)) {
+    logs.append("s@1", `crawl service said ${secret}`);
+    logs.appendAgent({ tool: "docs_search", summary: secret, status: "ok", tokens: 1, client: null, response: secret, error: false });
+  }
+  expect(logs.read(0, 100, undefined, { kind: "other" }).lines.map((l) => l.text)).toEqual(Object.values(keys).map(() => "crawl service said [REDACTED]"));
+  const raw = new Database(join(home, "logs.sqlite"), { readonly: true });
+  const stored = JSON.stringify(raw.query("SELECT * FROM logs").all());
+  raw.close();
+  for (const secret of Object.values(keys)) expect(stored).not.toContain(secret);
+});
