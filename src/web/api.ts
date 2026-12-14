@@ -6,7 +6,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { OpenAPIHono, createRoute, z, type RouteConfig } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { Docify, DocifyError, effectiveGeneration, validateGroups, validateIgnorePatterns, validateTitle } from "../core/docify.ts";
+import { Docify, DocifyError, effectiveGeneration, validateGroups, validateIgnorePatterns, validateTitle, type SourceRow } from "../core/docify.ts";
 import { ConfigError, describeConfig } from "../core/config.ts";
 import { discoverSources, open, outline, read, scope, search, searchMany, sources, renderScope, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { graphView } from "../core/graph-view.ts";
@@ -25,7 +25,7 @@ import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
 import { launchPrepare } from "./prepare-worker.ts";
 
-const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500, group_unknown: 404 };
+const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, generation_unreadable: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500, group_unknown: 404 };
 const GRAPH_OPTION = { "0": false, "1": true, auto: "auto" } as const;
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
@@ -141,7 +141,10 @@ export function createApi(deps: ApiDeps) {
 
   // Group updates: sources wait here and prepare one after another. A source is queued once,
   // so one shared by two groups prepares once. In memory, like `running`: a restart drops it.
-  type Queued = { id: string; group: string; options: { graph: boolean; force: boolean } };
+  // `registration` names the source row that was queued: an id removed and registered again (by
+  // the CLI or another process) is another source, and its turn is skipped.
+  type Queued = { id: string; group: string; registration: string; options: { graph: boolean; force: boolean } };
+  const registrationOf = (row: SourceRow) => JSON.stringify([row.created_at, row.kind, row.locator]);
   const queue: Queued[] = [];
   let queueActive: string | null = null;
   let pumping = false;
@@ -153,7 +156,7 @@ export function createApi(deps: ApiDeps) {
         const next = queue.shift()!;
         queueActive = next.id;
         try {
-          docify.requireSource(next.id);
+          if (registrationOf(docify.requireSource(next.id)) !== next.registration) throw new DocifyError("source_unknown", `${next.id} was removed and registered again`);
           await startPrepare(next.id, next.options);
           await workers.get(next.id)?.catch(() => {});
         } catch (err) {
@@ -505,7 +508,7 @@ export function createApi(deps: ApiDeps) {
       path: "/api/groups/{name}/prepare",
       tags: ["Operations"],
       summary: "Update every source of a group",
-      description: "Queues the group's sources to prepare one after another and answers at once with each source's outcome. A source is refused with the code a single prepare would give (busy, crawl_saved, ...). A source queued by an earlier group update is skipped, so a source in two groups prepares once. With `retryFailed`, only sources whose last prepare failed are queued. Follow progress through the source list and `/api/queue`.",
+      description: "Queues the group's sources to prepare one after another and answers at once with each source's outcome. A source is refused with the code a single prepare would give (busy, crawl_saved, ...). A source queued by an earlier group update is skipped, so a source in two groups prepares once. With `retryFailed`, only sources whose last prepare failed are queued. Follow progress through the source list and `/api/queue`. Removing a source drops it from the queue; a source removed elsewhere and registered again under the same id is skipped at its turn. Renaming the group relabels its waiting entries; removing the group or a source's membership leaves them waiting (remove one with `DELETE /api/queue/{id}`).",
       request: { params: s.GroupParam, body: s.jsonBody(s.GroupPrepareBody) },
       responses: { 202: s.json(s.GroupPrepareResult, "Outcome per source"), ...s.errors(400, 404, 415) },
     },
@@ -524,7 +527,7 @@ export function createApi(deps: ApiDeps) {
           if (!(err instanceof DocifyError)) throw err;
           return { id, outcome: "refused" as const, code: err.code, error: err.message };
         }
-        queue.push({ id, group: group.name, options: { graph: b.graph, force: b.force } });
+        queue.push({ id, group: group.name, registration: registrationOf(docify.requireSource(id)), options: { graph: b.graph, force: b.force } });
         return { id, outcome: "queued" as const, position: queue.length };
       });
       const queued = outcomes.filter((o) => o.outcome === "queued").length;
@@ -557,7 +560,12 @@ export function createApi(deps: ApiDeps) {
       request: { params: s.GroupParam, body: s.jsonBody(z.object({ name: z.string() }).strict()) },
       responses: { 200: s.json(z.object({ name: z.string(), sources: z.array(z.string()) }), "The group after the change"), ...s.errors(400, 404, 415) },
     },
-    (c) => json(docify.renameGroup(groupName(c), (c.req.valid as (t: string) => { name: string })("json").name)),
+    (c) => {
+      const [from] = validateGroups([groupName(c)]);
+      const renamed = docify.renameGroup(from!, (c.req.valid as (t: string) => { name: string })("json").name);
+      for (const q of queue) if (q.group === from) q.group = renamed.name;
+      return json(renamed);
+    },
   );
   add(
     {
@@ -663,11 +671,12 @@ export function createApi(deps: ApiDeps) {
     },
   );
   add(
-    { method: "delete", path: "/api/sources/{id}", tags: ["Sources"], summary: "Remove a source", description: "Deletes the source, its generations and snapshots. Refused while it prepares or summarizes.", request: { params: s.SourceIdParam }, responses: { 200: s.json(s.Ok, "Removed"), ...s.errors(404, 409, 415) } },
+    { method: "delete", path: "/api/sources/{id}", tags: ["Sources"], summary: "Remove a source", description: "Deletes the source, its generations and snapshots, and drops it from the prepare queue. Refused while it prepares or summarizes.", request: { params: s.SourceIdParam }, responses: { 200: s.json(s.Ok, "Removed"), ...s.errors(404, 409, 415) } },
     (c) => {
       const id = sourceId(c);
       busyGuard(id);
       docify.removeSource(id);
+      for (let at = queue.findIndex((q) => q.id === id); at >= 0; at = queue.findIndex((q) => q.id === id)) queue.splice(at, 1);
       return json({ ok: true });
     },
   );
@@ -719,7 +728,7 @@ export function createApi(deps: ApiDeps) {
       path: "/api/sources/{id}/documents",
       tags: ["Sources"],
       summary: "List document paths",
-      description: "Paths of the active generation's documents, sorted. Empty when the source is not prepared. `documents` adds each one's passage count and `inGraph`: false when the model extracted nothing from it (`stats.graphMissing`), when `graphIgnore` kept it out, and for every document when the generation has no graph (`graphStatus`).",
+      description: "Paths of the active generation's documents, sorted. Empty when the source is not prepared. `documents` adds each one's passage count and `inGraph`: false when the model extracted nothing from it (`stats.graphMissing`), when `graphIgnore` kept it out, and for every document when the generation has no graph (`graphStatus`). 500 `generation_unreadable` when the generation's stored stats cannot be read, rather than a guess.",
       request: { params: s.SourceIdParam },
       responses: {
         200: s.json(
@@ -732,7 +741,7 @@ export function createApi(deps: ApiDeps) {
           }),
           "Document paths",
         ),
-        ...s.errors(404),
+        ...s.errors(404, 500),
       },
     },
     (c) => {
@@ -751,11 +760,14 @@ export function createApi(deps: ApiDeps) {
           // Every document passed to the graph gets a document node of its own, so a node alone is not
           // enough: graphMissing names those the model extracted nothing from. graphIgnore documents and a
           // generation without a graph have no node at all.
-          let missing = new Set<string>();
-          try {
-            const stats = JSON.parse(generation.stats || "{}") as { graphMissing?: unknown };
-            if (Array.isArray(stats.graphMissing)) missing = new Set(stats.graphMissing.filter((p): p is string => typeof p === "string"));
-          } catch {}
+          // Unreadable stats are an error like crawl_unreadable: guessing would report a document in the graph.
+          const unreadable = () => new DocifyError("generation_unreadable", `the stats of generation ${generation.id} of ${source.id} cannot be read`);
+          let stats: unknown;
+          try { stats = JSON.parse(generation.stats || "{}"); } catch { throw unreadable(); }
+          if (!stats || typeof stats !== "object" || Array.isArray(stats)) throw unreadable();
+          const listed = (stats as { graphMissing?: unknown }).graphMissing;
+          if (listed !== undefined && !(Array.isArray(listed) && listed.every((p) => typeof p === "string"))) throw unreadable();
+          const missing = new Set<string>(listed ?? []);
           return {
             source: source.id,
             generation: generation.id,

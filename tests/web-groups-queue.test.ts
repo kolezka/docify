@@ -168,3 +168,66 @@ test("retryFailed queues only members whose last prepare failed; unknown group i
   for (let i = 0; i < 1000 && !d.requireSource("bad@1").active_generation; i++) await Bun.sleep(10);
   expect(d.requireSource("bad@1").active_generation).toBeGreaterThan(0);
 }, 30000);
+
+test("the queue drops a removed source and never prepares a new registration that took its id", async () => {
+  const d = store();
+  const gate = Promise.withResolvers<void>();
+  const arrived = Promise.withResolvers<void>();
+  const origin = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch() {
+    arrived.resolve();
+    await gate.promise;
+    return new Response("# Gated\n\nOne page.", { headers: { "content-type": "text/markdown" } });
+  } });
+  cleanup.push(() => { gate.resolve(); return origin.stop(true); });
+  const dir = writeDocs(tempDir("docify-src-"), { "orig.md": "# Original\n\nText." });
+  const replacement = writeDocs(tempDir("docify-src-"), { "new.md": "# New registration\n\nOther content." });
+  d.addSource({ id: "a", library: "a", kind: "url", locator: origin.url.href, groups: ["batch"] });
+  d.addSource({ id: "b@1", library: "b", version: "1", kind: "local", locator: dir, groups: ["batch"] });
+  d.addSource({ id: "c@1", library: "c", version: "1", kind: "local", locator: dir, groups: ["batch"] });
+  d.addSource({ id: "e@1", library: "e", version: "1", kind: "local", locator: dir, groups: ["batch"] });
+  const { call } = app(d);
+  expect((await call("/api/groups/batch/prepare", "POST", { graph: false })).status).toBe(202);
+  await Promise.race([arrived.promise, Bun.sleep(6000).then(() => { throw new Error("the gated source never started"); })]);
+
+  // Removed through the API: it leaves the queue at once.
+  expect((await call("/api/sources/b%401", "DELETE")).status).toBe(200);
+  expect((await call("/api/queue")).data.queued.map((q: any) => q.id)).toEqual(["c@1", "e@1"]);
+  // A rename relabels the waiting entries.
+  expect((await call("/api/groups/batch/rename", "POST", { name: "renamed" })).status).toBe(200);
+  expect((await call("/api/queue")).data.queued.map((q: any) => q.group)).toEqual(["renamed", "renamed"]);
+  // Removed and registered again elsewhere (another process, the CLI): the entry stays, but its turn is skipped.
+  d.removeSource("c@1");
+  d.addSource({ id: "c@1", library: "c", version: "1", kind: "local", locator: replacement });
+  d.addSource({ id: "b@1", library: "b", version: "1", kind: "local", locator: replacement });
+
+  gate.resolve();
+  for (let i = 0; i < 500 && !(d.requireSource("e@1").active_generation && !(await call("/api/queue")).data.running); i++) await Bun.sleep(20);
+  expect(d.requireSource("e@1").active_generation).toBeGreaterThan(0);
+  expect(d.requireSource("b@1").active_generation).toBeNull();
+  expect(d.requireSource("c@1").active_generation).toBeNull();
+  const warnings = d.logs.read(0, 1000, undefined, { source: "c@1", level: "warn" }).lines.map((l) => l.text);
+  expect(warnings).toEqual([expect.stringContaining("Group renamed update skipped this source: c@1 was removed and registered again")]);
+}, 30000);
+
+test("documents refuse unreadable generation stats instead of guessing graph membership", async () => {
+  const d = store();
+  const dir = writeDocs(tempDir("docify-src-"), {
+    "graphed.md": "# G\n\n## One\n\nFirst section text.\n\n## Two\n\nSecond section text.\n",
+    "plain.md": "# Plain\n\nNo second level heading.\n",
+  });
+  d.addSource({ library: "docs", version: "1", kind: "local", locator: dir });
+  await d.prepare("docs@1", { graphRunner: fakeGraph });
+  const { call } = app(d);
+  const setStats = (stats: string) => d.db.run("UPDATE generations SET stats = ? WHERE status = 'active'", [stats]);
+  // Positive controls: valid stats with and without graphMissing.
+  const inGraph = async () => { const r = await call("/api/sources/docs@1/documents"); return [r.status, r.data.documents.map((x: any) => x.inGraph)]; };
+  setStats('{"graphMissing":["plain.md"]}');
+  expect(await inGraph()).toEqual([200, [true, false]]);
+  setStats("{}");
+  expect(await inGraph()).toEqual([200, [true, true]]);
+  for (const bad of ["{not json", "[]", '{"graphMissing":"plain.md"}', '{"graphMissing":[1]}']) {
+    setStats(bad);
+    const r = await call("/api/sources/docs@1/documents");
+    expect([bad, r.status, r.data.code]).toEqual([bad, 500, "generation_unreadable"]);
+  }
+});
