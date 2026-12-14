@@ -21,7 +21,9 @@ export interface LogEntry {
   hasResponse?: boolean; // the response text can be read from /api/logs/{seq}/response
   truncated?: boolean; // the stored response was cut at AGENT_RESPONSE_BYTES
 }
-export interface LogPage { lines: LogEntry[]; cursor: number; capped: boolean }
+// cursor is the last line of this page; latest is the newest seq in the whole buffer, whatever the
+// filter, so a live view can follow from there instead of replaying older non-matching lines.
+export interface LogPage { lines: LogEntry[]; cursor: number; capped: boolean; latest: number }
 export interface AgentRequest { tool: string; summary: string; status: string; tokens: number; client: string | null; response: string; error: boolean }
 export const LOG_LIMIT = 10_000;
 const MAX_LINE = 8192;
@@ -156,7 +158,7 @@ export class LogStore {
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1 || after !== 0)) throw new RangeError("invalid backward log cursor");
     if (!Number.isSafeInteger(after) || after < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError("invalid log cursor or limit");
     const file = join(this.config().home, "logs.sqlite");
-    if (!existsSync(file)) return { lines: [], cursor: after, capped: false, ...(before !== undefined && { hasOlder: false }) };
+    if (!existsSync(file)) return { lines: [], cursor: after, capped: false, latest: 0, ...(before !== undefined && { hasOlder: false }) };
     let db: Database | undefined;
     try {
       db = new Database(file, { readonly: true, strict: true });
@@ -193,7 +195,7 @@ export class LogStore {
           }
           return out;
         };
-        const first = db!.query<{ seq: number | null }, []>("SELECT MIN(seq) AS seq FROM logs").get()!.seq;
+        const { first, last } = db!.query<{ first: number | null; last: number | null }, []>("SELECT MIN(seq) AS first, MAX(seq) AS last FROM logs").get()!;
         const rows = before !== undefined
           ? take(db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq < ?${and} ORDER BY seq DESC`).iterate(before, ...args), limit).reverse()
           : take(db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq > ?${and} ORDER BY seq`).iterate(after, ...args), limit);
@@ -206,7 +208,7 @@ export class LogStore {
           }
           return entryOf(row);
         });
-        return { lines, cursor: lines.at(-1)?.seq ?? after, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: olderMatch() }) };
+        return { lines, cursor: lines.at(-1)?.seq ?? after, latest: last ?? 0, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: olderMatch() }) };
       })();
     } catch {
       throw new LogReadError("Application log history could not be read. Check logs.sqlite and store permissions.");

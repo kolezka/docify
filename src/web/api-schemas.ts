@@ -419,6 +419,7 @@ export const LogPage = z
       truncated: z.boolean().optional().openapi({ description: "Agent entries: the stored response was cut at 64 KiB" }),
     })),
     cursor: z.number(),
+    latest: z.number().openapi({ description: "Newest sequence number in the whole log buffer, ignoring the filter; follow live from here" }),
     capped: z.boolean(),
     hasOlder: z.boolean().optional(),
   })

@@ -25,7 +25,7 @@ test("missing log history is an empty authenticated response without creating st
   const { home, get } = await setup();
   const response = await get();
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ lines: [], cursor: 0, capped: false });
+  expect(await response.json()).toEqual({ lines: [], cursor: 0, capped: false, latest: 0 });
   expect(existsSync(join(home, "logs.sqlite"))).toBe(false);
   expect((await get("", false)).status).toBe(401);
 });
@@ -44,7 +44,7 @@ test("source activity and failed preparation are timestamped, ordered and pagina
   expect(lines.every((line: any) => Number.isFinite(Date.parse(line.ts)) && line.source === "otter@unknown")).toBe(true);
   expect(lines.some((line: any) => line.text.includes("collect"))).toBe(true);
   expect(lines.some((line: any) => line.level === "error" && line.text.includes("fixture-provider-failure"))).toBe(true);
-  expect(await (await get(`?after=${second.cursor}`)).json()).toEqual({ lines: [], cursor: second.cursor, capped: false });
+  expect(await (await get(`?after=${second.cursor}`)).json()).toEqual({ lines: [], cursor: second.cursor, capped: false, latest: second.cursor });
 });
 
 test("the tail and older pages are bounded and stable while new logs arrive", async () => {
@@ -184,4 +184,18 @@ test("the text filter ignores case beyond ASCII, as the web UI filter does", asy
   // Paging backwards keeps the same rule for hasOlder.
   const older = await (await get(`?before=4&limit=1&q=${encodeURIComponent("É")}`)).json();
   expect([older.lines.map((l: { text: string }) => l.text), older.hasOlder]).toEqual([["École fixture line"], false]);
+});
+
+test("a filtered page reports latest, the newest seq of the whole buffer, apart from its cursor", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "rare match");
+  for (let i = 0; i < 40; i++) d.logs.append("ordinary", `event ${i}`);
+  const page = async (query: string) => (await get(query)).json();
+  // The tail of a filter whose only match is old: the cursor is that match, latest is the true max.
+  const tail = await page("?tail=1&q=rare");
+  expect([tail.lines.length, tail.cursor, tail.latest]).toEqual([1, 1, 41]);
+  // No match at all, forward and backward: latest is still the max.
+  expect((await page("?q=absent")).latest).toBe(41);
+  expect((await page("?tail=1&q=absent")).latest).toBe(41);
+  expect((await page("?after=41")).latest).toBe(41);
 });
