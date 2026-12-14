@@ -63,8 +63,9 @@ export class LogFeed {
     }
   }
 
-  seed(lines: LogEntry[]) {
-    this.cursor = lines.at(-1)?.seq ?? 0;
+  /** Live lines follow `from`, so lines the filtered history skipped are not replayed. */
+  seed(lines: LogEntry[], from = 0) {
+    this.cursor = Math.max(lines.at(-1)?.seq ?? 0, from);
     this.publish({ lines, loading: false, live: true, error: '' });
   }
 
