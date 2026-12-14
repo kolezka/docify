@@ -37,10 +37,16 @@ These are design defaults, not choices the user previously made between offline,
   Amendment 2026-12-14: an administrator may turn on `logAgentRequests` (default off). Then every
   MCP tool call adds one entry to `logs.sqlite`: the tool, a short summary of its input, the
   status, the token count and the client, plus the exact response text, redacted like other log
-  lines and cut at 64 KiB. Only the newest 500 entries keep their response; the line stays until
-  the usual 10,000 entry limit drops it. The write happens after the response is sent, a failed
-  write is ignored, and it never touches `docify.sqlite`, snapshots or `config.json`. With the
-  key off, queries write nothing to `logs.sqlite`.
+  lines and cut at 64 KiB (the cut mark included). The summary is redacted before it is clipped.
+  A call the SDK refuses for invalid arguments is logged too, with status `invalid_input`; a call
+  naming a tool that does not exist is not a tool call and is not logged. Only the newest 500
+  entries keep their response; the line stays until the usual 10,000 entry limit drops it. The
+  write happens after the response is sent, a failed write is ignored, and it never touches
+  `docify.sqlite`, snapshots or `config.json`. Each process reads the key from `config.json`
+  again when the file changes, so turning it off in the web UI also stops a `docify mcp` that is
+  already running. Only the JSON boolean `true` turns it on; any other value is a config error,
+  and a running process then logs nothing. With the key off, queries write nothing to
+  `logs.sqlite`.
 - Queries run entirely locally and offline once sources, models, and indices are prepared.
   Amendment 2026-11-04: the optional Ollama embedding provider embeds each query on its server.
   With the bundled `docker-compose.yml` that server is on `127.0.0.1`, so queries stay local.

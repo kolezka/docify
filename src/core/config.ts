@@ -196,6 +196,8 @@ export function withConfigFile(defaults: DocifyConfig, file: Record<string, unkn
   const config = { ...defaults, ...(file as Partial<DocifyConfig>) };
   config.maxTotalMb = legacyMaxTotalMb(file) ?? config.maxTotalMb;
   numberField("maxTotalMb", config.maxTotalMb, 0, MAX_TOTAL_MB, true);
+  // A string such as "false" is truthy, so anything but a boolean would turn logging on.
+  if ("logAgentRequests" in file && typeof file.logAgentRequests !== "boolean") throw new ConfigError("logAgentRequests must be true or false", "logAgentRequests");
   return config;
 }
 

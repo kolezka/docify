@@ -158,3 +158,30 @@ test("logs record activation, unchanged snapshots and cancellation through prepa
   expect(lines.some((line: any) => line.text.includes("Unchanged"))).toBe(true);
   expect(lines.some((line: any) => line.level === "warn" && line.text.includes("cancelled"))).toBe(true);
 });
+
+test("a log sequence number beyond the safe integers is invalid input, not a server error", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "one line");
+  for (const seq of ["9999999999999999", "9007199254740993"]) {
+    const r = await get(`/${seq}/response`);
+    expect([r.status, (await r.json()).code]).toEqual([400, "invalid_input"]);
+  }
+  // A real sequence number of a plain line still reads as "no response".
+  expect((await get("/1/response")).status).toBe(404);
+});
+
+test("the text filter ignores case beyond ASCII, as the web UI filter does", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "École fixture line");
+  d.logs.append("Straße", "source with a non-ASCII name");
+  d.logs.append("other", "unrelated");
+  const texts = async (q: string) => ((await (await get(`?q=${encodeURIComponent(q)}`)).json()).lines as { text: string }[]).map((l) => l.text);
+  expect(await texts("école")).toEqual(["École fixture line"]);
+  expect(await texts("ÉCOLE")).toEqual(["École fixture line"]);
+  expect(await texts("STRASSE")).toEqual([]); // lower case, not full case folding, like the client
+  expect(await texts("straße")).toEqual(["source with a non-ASCII name"]);
+  expect(await texts("FIXTURE")).toEqual(["École fixture line"]);
+  // Paging backwards keeps the same rule for hasOlder.
+  const older = await (await get(`?before=4&limit=1&q=${encodeURIComponent("É")}`)).json();
+  expect([older.lines.map((l: { text: string }) => l.text), older.hasOlder]).toEqual([["École fixture line"], false]);
+});

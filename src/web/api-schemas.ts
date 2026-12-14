@@ -425,7 +425,8 @@ export const LogPage = z
   .openapi("LogPage");
 
 export const LogSeqParam = z.object({
-  seq: z.string().regex(/^[1-9][0-9]{0,15}$/, "must be a positive integer").openapi({ param: { name: "seq", in: "path" }, description: "Log sequence number", example: "42" }),
+  // At most 15 digits, so every accepted value is a safe integer.
+  seq: z.string().regex(/^[1-9][0-9]{0,14}$/, "must be a positive integer of at most 15 digits").openapi({ param: { name: "seq", in: "path" }, description: "Log sequence number", example: "42" }),
 });
 export const LogResponse = z
   .object({ seq: z.number(), tool: z.string(), truncated: z.boolean(), text: z.string().openapi({ description: "The exact text the tool returned to the agent, redacted like log lines" }) })
