@@ -65,7 +65,9 @@
   });
   const sourceLabel = $derived(sourceOptions.find((o) => o.value === filter.source)?.label ?? filter.source);
 
+  // Any change of the text (a chip, Clear all, Clear Filters) drops a pending typed value, so it cannot come back.
   function setFilter(patch: Partial<LogFilter>) {
+    if (patch.text !== undefined) stopTextTimer();
     filter = { ...filter, ...patch };
     shownCount = PAGE;
   }
@@ -73,10 +75,17 @@
   // The text filter goes to the server after a short pause in typing.
   let textDraft = $state("");
   let textTimer: ReturnType<typeof setTimeout> | undefined;
+  function stopTextTimer() {
+    clearTimeout(textTimer);
+    textTimer = undefined;
+  }
   function typeText(value: string) {
     textDraft = value;
-    clearTimeout(textTimer);
-    textTimer = setTimeout(() => setFilter({ text: value }), 250);
+    stopTextTimer();
+    textTimer = setTimeout(() => {
+      textTimer = undefined;
+      setFilter({ text: value });
+    }, 250);
   }
   $effect(() => {
     if (filter.text !== textDraft.trim() && !textTimer) textDraft = filter.text;

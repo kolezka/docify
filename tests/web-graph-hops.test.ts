@@ -77,6 +77,16 @@ test("hidden nodes and their links disappear and a hidden selection is no focus"
   expect(t.edgeAlpha[1]).toBeCloseTo(0.17);
 });
 
+test("hovering a hidden node lights nothing; the visible selection stays the focus", () => {
+  const hidden = new Uint8Array(n);
+  hidden[1] = 1;
+  expect(style({ hovered: 1, hidden }).hops).toBeNull();
+  expect(style({ hovered: 1, hidden }).lit).toBeNull();
+  const t = style({ hovered: 1, selected: 3, hidden });
+  expect(Array.from(t.hops!)).toEqual(Array.from(style({ selected: 3, hidden }).hops!));
+  expect(t.hops![3]).toBe(0);
+});
+
 test("draw order goes far to near, then the lit set with the farthest hop first", () => {
   const depth = [5, 4, 3, 2, 1, 6, 0.5, 7];
   const drawn = [1, 1, 1, 1, 1, 1, 1, 0];

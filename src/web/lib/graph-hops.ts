@@ -85,7 +85,8 @@ export function styleTargets(input: StyleInput): StyleTargets {
   const { neighbours, edges, hidden, highlight, dark } = input;
   const n = neighbours.length;
   const sel = input.selected >= 0 && input.selected < n && !hidden[input.selected] ? input.selected : -1;
-  const focus = input.hovered >= 0 && input.hovered < n ? input.hovered : sel;
+  // A hidden node is no focus, hovered or selected.
+  const focus = input.hovered >= 0 && input.hovered < n && !hidden[input.hovered] ? input.hovered : sel;
   let hops: Uint8Array | null = null;
   if (focus >= 0) {
     hops = hopDistances(neighbours, focus, MAX_HOP, hidden);

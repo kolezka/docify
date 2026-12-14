@@ -1,24 +1,26 @@
 import { api } from "./api.ts";
+import { canReadQueue, queueUnavailable } from "./queue-poll.ts";
+import { session } from "./session.svelte.ts";
 
 export interface QueueView {
   queued: { id: string; group: string; position: number }[];
   running: string | null;
 }
 
-// Sources waiting for a group update. Read from GET /api/queue, which older servers do not have:
-// then `supported` stays false and nothing is shown as waiting.
+// Sources waiting for a group update. Read from GET /api/queue, which only administrators may read and older
+// servers do not have: members never ask, and a 403 or 404 sets `supported` false so nothing shows as waiting.
 class QueueStore {
   view = $state<QueueView | null>(null);
   supported = $state(true);
 
   refresh = async (): Promise<void> => {
-    if (!this.supported) return;
+    if (!canReadQueue(session.admin, this.supported)) return;
     try {
       const v = await api<QueueView>("/api/queue");
       this.view = Array.isArray(v?.queued) ? v : null;
     } catch (err) {
-      // A missing route (an older server) reads as "no queue here"; anything else keeps the last view.
-      if ((err as { code?: string }).code === "404") {
+      // A missing or refused route reads as "no queue here"; anything else keeps the last view.
+      if (queueUnavailable((err as { code?: string }).code)) {
         this.supported = false;
         this.view = null;
       }

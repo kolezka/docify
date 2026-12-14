@@ -7,7 +7,7 @@
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import GroupRunDialog from "./GroupRunDialog.svelte";
   import { errorText, type SourceInfo } from "../lib/api.ts";
-  import { groupMembers, GROUP_RE, groupError } from "../lib/groups.ts";
+  import { groupMembers, GROUP_RE, groupError, retryable } from "../lib/groups.ts";
   import { ADMIN_VIEWS, nav, shortcuts } from "../lib/nav.svelte.ts";
   import { session } from "../lib/session.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
@@ -16,6 +16,8 @@
   import { applyTheme, loadTheme, type ThemeChoice } from "../lib/theme.ts";
   import { cancelSource, dequeueSource, exportSource, prepareSource, removeGroup, removeSource, renameGroup } from "../lib/source-actions.ts";
   import { queue } from "../lib/queue.svelte.ts";
+  import { throttle } from "../lib/queue-poll.ts";
+  import { cancelMessage, cancelNeedsConfirm } from "../lib/saved-crawl.ts";
   import { rowDetail, rowStatus, STATUS_DOT, primaryActionLabel } from "../lib/source-row.ts";
   import { groupSummary, loadCollapsed, loadView, otherGroups, pickSelectedRow, saveCollapsed, saveView, viewSections, type GroupBy, type ViewSection } from "../lib/sidebar-groups.ts";
   import { buttonVariants, cn, input, kbd } from "../lib/ui.ts";
@@ -42,12 +44,15 @@
 
   type Row = SourceInfo & { status: ReturnType<typeof rowStatus> };
   const rows = $derived<Row[]>((sources.list ?? []).map((s) => ({ ...s, status: rowStatus(s, !!queue.entry(s.id)) })));
-  // The queue is read again when the source list changes, and every 5 s while anything waits: the live
-  // channel carries source rows but not queue changes.
+  // The queue is read again when the source list changes, at most once per 2 s since live ticks arrive
+  // often, and every 5 s while anything waits: the live channel carries source rows but not queue changes.
+  // Only administrators may read it.
+  const queueTick = throttle(() => void queue.refresh(), 2000);
   $effect(() => {
     void sources.list;
-    void queue.refresh();
+    if (session.admin) queueTick.call();
   });
+  $effect(() => () => queueTick.cancel());
   $effect(() => {
     if (!queue.view?.queued.length) return;
     const timer = setInterval(() => void queue.refresh(), 5000);
@@ -96,6 +101,15 @@
   // Destructive actions confirm in a dialog first.
   let confirmRemove = $state<SourceInfo | null>(null);
   let confirmRemoveOpen = $state(false);
+  // Cancel discards saved pages, so it asks first as the source page does.
+  let confirmCancelId = $state<string | null>(null);
+  let confirmCancelOpen = $state(false);
+  const cancelling = $derived(confirmCancelId ? (rows.find((r) => r.id === confirmCancelId) ?? null) : null);
+  // The list updates under an open dialog; once Cancel no longer discards saved pages, the question is stale.
+  $effect(() => {
+    if (confirmCancelOpen && !(cancelling && cancelNeedsConfirm(cancelling))) confirmCancelOpen = false;
+  });
+  const cancel = (id: string) => act(`Cancelling ${id}`, () => cancelSource(id));
   let groupRun = $state<{ group: string; failedOnly: boolean } | null>(null);
   let groupRunOpen = $state(false);
   let renaming = $state<string | null>(null);
@@ -154,7 +168,7 @@
     >
     <DropdownMenu.Content align="start" class="w-[232px]">
       {#if s.status === "preparing"}
-        <DropdownMenu.Item onSelect={() => act(`Cancelling ${s.id}`, () => cancelSource(s.id))}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Cancel</DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={() => (cancelNeedsConfirm(s) ? ((confirmCancelId = s.id), (confirmCancelOpen = true)) : cancel(s.id))}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Cancel</DropdownMenu.Item>
       {:else if s.status === "waiting"}
         <DropdownMenu.Item onSelect={() => act(`Removed ${s.id} from the queue`, async () => { await dequeueSource(s.id); await queue.refresh(); })}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Remove from Queue</DropdownMenu.Item>
       {:else}
@@ -181,7 +195,7 @@
 
 {#snippet groupMenu(group: string)}
   {@const members = groupMembers(rows, group)}
-  {@const failed = members.filter((m) => m.status === "failed").length}
+  {@const failed = retryable(rows, group).length}
   <DropdownMenu.Root>
     <DropdownMenu.Trigger
       class={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), "text-muted-foreground opacity-0 group-hover/hdr:opacity-100 hover:bg-background focus-visible:opacity-100 data-[state=open]:opacity-100")}
@@ -429,6 +443,17 @@
       await removeSource(s.id);
       if (nav.sourceId === s.id && nav.view === "source") nav.go("search");
     });
+  }}
+/>
+
+<ConfirmDialog
+  bind:open={confirmCancelOpen}
+  title="Discard the saved pages?"
+  message={cancelMessage(cancelling?.savedCrawl ?? null)}
+  confirmLabel="Discard Pages"
+  onconfirm={() => {
+    // Only the prepare the user was asked about may be cancelled.
+    if (cancelling && cancelNeedsConfirm(cancelling)) void cancel(cancelling.id);
   }}
 />
 
