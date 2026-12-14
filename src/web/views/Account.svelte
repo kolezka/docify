@@ -199,7 +199,7 @@
         <input id="new-key-name" class={input({ invalid: !!createError, class: "mt-1.5" })} maxlength="60" autocomplete="off" spellcheck="false" placeholder="Work laptop" aria-invalid={!!createError} aria-describedby="new-key-hint" bind:value={keyName} oninput={() => (createError = "")} disabled={creating} />
         <p id="new-key-hint" class={cn("mt-1.5 min-h-4 text-[12px] leading-4", createError ? "font-medium text-bad" : "text-muted-foreground")} role={createError ? "alert" : undefined}>{createError}</p>
         <div class="mt-4 flex justify-end gap-2">
-          <Dialog.Close class={buttonVariants({ variant: "outline" })}>Cancel</Dialog.Close>
+          <Dialog.Close type="button" class={buttonVariants({ variant: "outline" })}>Cancel</Dialog.Close>
           <button type="submit" class={buttonVariants({ variant: "default" })} disabled={!keyName.trim() || creating}>{creating ? "Creating…" : "Create Key"}</button>
         </div>
       </form>

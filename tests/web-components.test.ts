@@ -17,3 +17,31 @@ test("no component shadows a rune with a local of the same name", () => {
   }
   expect(conflicts).toEqual([]);
 });
+
+// A button in a form without a type is a submit button, and Enter in a field clicks the first one.
+// A Cancel placed before the real submit button then closes the dialog instead of submitting it. bits-ui
+// renders Close without a type; its Triggers already say type="button".
+test("every button inside a form says its type", async () => {
+  const { parse } = await import("svelte/compiler");
+  const files = [...new Bun.Glob("**/*.svelte").scanSync(WEB)].sort();
+  const untyped: string[] = [];
+  const walk = (node: any, inForm: boolean, file: string, src: string) => {
+    if (!node || typeof node !== "object") return;
+    const name: string | undefined = node.type === "RegularElement" || node.type === "Component" ? node.name : undefined;
+    const form = inForm || name === "form";
+    if (inForm && (name === "button" || /\.Close$/.test(name ?? ""))) {
+      const typed = node.attributes?.some((a: any) => a.type === "Attribute" && a.name === "type");
+      if (!typed) untyped.push(`${file}:${src.slice(0, node.start).split("\n").length} <${name}>`);
+    }
+    for (const key of ["fragment", "nodes", "consequent", "alternate", "body"]) {
+      const child = node[key];
+      if (Array.isArray(child)) for (const c of child) walk(c, form, file, src);
+      else if (child) walk(child, form, file, src);
+    }
+  };
+  for (const file of files) {
+    const src = readFileSync(join(WEB, file), "utf8");
+    walk(parse(src, { modern: true }).fragment, false, file, src);
+  }
+  expect(untyped).toEqual([]);
+});
