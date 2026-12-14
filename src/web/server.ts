@@ -258,6 +258,7 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
             if (!holder) return undefined;
             return {
               onSearch: (entry) => remember(holder.user, { via: "mcp", keyName: holder.key.name, ...entry }),
+              client: `${holder.user.login} (key ${holder.key.name})`,
               // The same rule as on the page: a member sees no server paths and no prepare errors.
               sources: holder.user.role === "member" ? memberView : undefined,
               scope: holder.user.role === "member" ? memberScope : undefined,

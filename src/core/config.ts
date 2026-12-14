@@ -76,6 +76,8 @@ export interface DocifyConfig {
   graphifyBin: string;
   modelsDir: string;
   keepGenerations: number;
+  // Opt-in: every MCP tool call is written to logs.sqlite with its response text, for the Logs view.
+  logAgentRequests: boolean;
 }
 
 export const DEFAULT_GRAPH: GraphProviderConfig = {
@@ -170,6 +172,7 @@ export function defaultConfig(home: string, env: Env = process.env): DocifyConfi
     modelsDir: env.DOCIFY_MODELS_DIR ?? join(home, "models"),
     keepGenerations: 3,
     lexicalWeight: 1,
+    logAgentRequests: false,
   };
 }
 
@@ -226,6 +229,7 @@ export const EDITABLE_KEYS = [
   "browserlessUrl",
   "browserlessApiKeyEnv",
   "browserlessTimeoutSeconds",
+  "logAgentRequests",
 ] as const;
 export type EditableKey = (typeof EDITABLE_KEYS)[number];
 export type EditableConfig = Pick<DocifyConfig, EditableKey>;
@@ -455,6 +459,10 @@ export function validateConfigPatch(input: unknown): ConfigPatch {
         break;
       case "browserlessTimeoutSeconds":
         out.browserlessTimeoutSeconds = numberField(key, v, 1, 3600);
+        break;
+      case "logAgentRequests":
+        if (typeof v !== "boolean") throw new ConfigError("logAgentRequests must be true or false", key);
+        out.logAgentRequests = v;
         break;
       default:
         throw new ConfigError(`unknown setting: ${key}`, key);

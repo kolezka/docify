@@ -587,6 +587,29 @@ export class Docify {
     }).immediate();
   }
 
+  // Renames a group on every member in one transaction. A source already in the target keeps one copy.
+  renameGroup(from: string, to: string): { name: string; sources: string[] } {
+    const [name] = validateGroups([from]);
+    const [next] = validateGroups([to]);
+    return this.db.transaction(() => {
+      const members = this.listSourceRows().filter((s) => sourceLabels(s).groups.includes(name!));
+      if (!members.length) throw new DocifyError("group_unknown", `no source is in group ${name}`);
+      for (const s of members) this.updateSourceLabels(s.id, { groups: sourceLabels(s).groups.map((g) => (g === name ? next! : g)) });
+      return { name: next!, sources: members.map((s) => s.id) };
+    }).immediate();
+  }
+
+  // Drops the label from every member in one transaction; never removes a source.
+  removeGroup(group: string): { name: string; sources: string[] } {
+    const [name] = validateGroups([group]);
+    return this.db.transaction(() => {
+      const members = this.listSourceRows().filter((s) => sourceLabels(s).groups.includes(name!));
+      if (!members.length) throw new DocifyError("group_unknown", `no source is in group ${name}`);
+      for (const s of members) this.updateSourceLabels(s.id, { groups: sourceLabels(s).groups.filter((g) => g !== name) });
+      return { name: name!, sources: members.map((s) => s.id) };
+    }).immediate();
+  }
+
   // Every group with its member ids, sorted by name.
   listGroups(): { name: string; sources: string[] }[] {
     const groups = new Map<string, string[]>();
