@@ -45,8 +45,10 @@ These are design defaults, not choices the user previously made between offline,
   `docify.sqlite`, snapshots or `config.json`. Each process reads the key from `config.json`
   again when the file changes, so turning it off in the web UI also stops a `docify mcp` that is
   already running. Only the JSON boolean `true` turns it on; any other value is a config error,
-  and a running process then logs nothing. With the key off, queries write nothing to
-  `logs.sqlite`.
+  and a running process then logs nothing. A running process redacts with the credential
+  variable names of the config it started with and of `config.json` as it is now, so a save
+  that turns logging on and names a new key variable redacts that key too. With the key off,
+  queries write nothing to `logs.sqlite`.
 - Queries run entirely locally and offline once sources, models, and indices are prepared.
   Amendment 2026-11-04: the optional Ollama embedding provider embeds each query on its server.
   With the bundled `docker-compose.yml` that server is on `127.0.0.1`, so queries stay local.

@@ -45,8 +45,11 @@ function capBytes(text: string, max: number): { text: string; truncated: boolean
 
 export class LogReadError extends Error {}
 
-export function redactLog(text: string, config: DocifyConfig): string {
-  const names = new Set([config.embeddingApiKeyEnv, config.graph?.apiKeyEnv, "OPENAI_API_KEY", "LITELLM_API_KEY", "DOCIFY_GITHUB_CLIENT_SECRET"]);
+// Several configs redact with the union of their variable names.
+export function redactLog(text: string, config: DocifyConfig | readonly DocifyConfig[]): string {
+  const configs: readonly DocifyConfig[] = Array.isArray(config) ? config : [config as DocifyConfig];
+  const names = new Set<string | undefined>(["OPENAI_API_KEY", "LITELLM_API_KEY", "DOCIFY_GITHUB_CLIENT_SECRET"]);
+  for (const c of configs) { names.add(c.embeddingApiKeyEnv); names.add(c.graph?.apiKeyEnv); }
   let clean = text;
   for (const name of names) {
     const secret = name ? process.env[name] : undefined;
@@ -81,11 +84,12 @@ function entryOf(row: StoredRow): LogEntry {
 export class LogStore {
   private writer?: Database;
   private warned = false;
-  constructor(private readonly config: () => DocifyConfig) {}
+  // redactWith gives the configs whose credential variable names are redacted; by default config().
+  constructor(private readonly config: () => DocifyConfig, private readonly redactWith: () => readonly DocifyConfig[] = () => [config()]) {}
 
   append(source: string, text: string, stream: LogStream = "system", level: LogLevel = "info") {
     this.write((db) => {
-      const clean = redactLog(text, this.config());
+      const clean = redactLog(text, this.redactWith());
       for (const line of clean.split(/\r\n|[\r\n]/)) {
         if (!line) continue;
         db.run("INSERT INTO logs (ts, source, stream, level, text) VALUES (?, ?, ?, ?, ?)", [new Date().toISOString(), source, stream, level, line.slice(0, MAX_LINE)]);
@@ -96,7 +100,7 @@ export class LogStore {
   // One MCP tool call as one line, with its metadata in `detail` and the response text apart.
   appendAgent(entry: AgentRequest) {
     this.write((db) => {
-      const config = this.config();
+      const config = this.redactWith();
       // Redact before clipping: a cut through a secret leaves a prefix no pattern matches.
       const whole = redactLog(entry.summary, config).replace(/\s+/g, " ").trim();
       const summary = whole.length > SUMMARY_CHARS ? `${whole.slice(0, SUMMARY_CHARS - 1)}…` : whole;

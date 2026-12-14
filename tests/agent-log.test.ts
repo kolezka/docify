@@ -381,3 +381,32 @@ test("a tool call refused for invalid arguments is logged too", async () => {
   expect(last.response).toBe(textOf(r));
   expect(d.logs.read(0, 1000).lines.at(-1)!.level).toBe("error");
 });
+
+// Review 2 of PR 108: one save can turn logging on and name a new credential variable. The running
+// process must redact with the names config.json holds now and the ones it started with.
+test("a running MCP server redacts credentials named in the same save that turned logging on", async () => {
+  const names = { old: "DOCIFY_TEST_LIVE_OLD_KEY", fresh: "DOCIFY_TEST_LIVE_NEW_KEY" };
+  const secrets = { old: "synthetic-live-old-credential", fresh: "synthetic-live-new-credential" };
+  const previous = Object.values(names).map((n) => [n, process.env[n]] as const);
+  process.env[names.old] = secrets.old;
+  process.env[names.fresh] = secrets.fresh;
+  cleanup.push(() => { for (const [n, v] of previous) if (v === undefined) delete process.env[n]; else process.env[n] = v; });
+  const home = tempDir();
+  const writer = newDocify(home);
+  cleanup.push(() => writer.close());
+  writer.saveConfig({ embeddingApiKeyEnv: names.old });
+  const running = newDocify(home);
+  cleanup.push(() => running.close());
+  const client = await connect(running, home);
+  writer.saveConfig({ logAgentRequests: true, embeddingApiKeyEnv: names.fresh });
+  await client.callTool({ name: "docs_sources", arguments: { query: `${secrets.fresh} ${secrets.old}` } });
+  await settle();
+  const rows = agentRows(home);
+  expect(rows.length).toBe(1);
+  expect(rows[0]!.text).toContain("[REDACTED] [REDACTED]");
+  const raw = new Database(join(home, "logs.sqlite"), { readonly: true });
+  const stored = JSON.stringify(raw.query("SELECT * FROM logs").all());
+  raw.close();
+  expect(stored).not.toContain(secrets.fresh);
+  expect(stored).not.toContain(secrets.old);
+});

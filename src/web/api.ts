@@ -6,7 +6,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { OpenAPIHono, createRoute, z, type RouteConfig } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { Docify, DocifyError, effectiveGeneration, validateGroups, validateIgnorePatterns, validateTitle, type SourceRow } from "../core/docify.ts";
+import { Docify, DocifyError, effectiveGeneration, sourceRegistration, validateGroups, validateIgnorePatterns, validateTitle, type SourceRow } from "../core/docify.ts";
 import { ConfigError, describeConfig } from "../core/config.ts";
 import { discoverSources, open, outline, read, scope, search, searchMany, sources, renderScope, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { graphView } from "../core/graph-view.ts";
@@ -25,7 +25,7 @@ import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
 import { launchPrepare } from "./prepare-worker.ts";
 
-const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, generation_unreadable: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500, group_unknown: 404 };
+const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, registration_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, generation_unreadable: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500, group_unknown: 404 };
 const GRAPH_OPTION = { "0": false, "1": true, auto: "auto" } as const;
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
@@ -112,7 +112,7 @@ export function createApi(deps: ApiDeps) {
   const discardAfter = new Set<string>();
   // The options each running prepare was started with; a graph-only retry is never pausable.
   const started = new Map<string, { graphOnly?: boolean }>();
-  function startPrepare(id: string, options: { graph?: boolean; graphOnly?: boolean; force?: boolean; resume?: boolean; restart?: boolean } = {}) {
+  function startPrepare(id: string, options: { graph?: boolean; graphOnly?: boolean; force?: boolean; resume?: boolean; restart?: boolean; registration?: string } = {}) {
     if (running.has(id)) throw new DocifyError("busy", `${id} already has a running operation`);
     // In the parent: an error from the child arrives without its code.
     docify.assertPreparable(id, options);
@@ -144,7 +144,6 @@ export function createApi(deps: ApiDeps) {
   // `registration` names the source row that was queued: an id removed and registered again (by
   // the CLI or another process) is another source, and its turn is skipped.
   type Queued = { id: string; group: string; registration: string; options: { graph: boolean; force: boolean } };
-  const registrationOf = (row: SourceRow) => JSON.stringify([row.created_at, row.kind, row.locator]);
   const queue: Queued[] = [];
   let queueActive: string | null = null;
   let pumping = false;
@@ -156,8 +155,9 @@ export function createApi(deps: ApiDeps) {
         const next = queue.shift()!;
         queueActive = next.id;
         try {
-          if (registrationOf(docify.requireSource(next.id)) !== next.registration) throw new DocifyError("source_unknown", `${next.id} was removed and registered again`);
-          await startPrepare(next.id, next.options);
+          if (sourceRegistration(docify.requireSource(next.id)) !== next.registration) throw new DocifyError("source_unknown", `${next.id} was removed and registered again`);
+          // The worker checks the registration again when it takes the lease: a swap after this check.
+          await startPrepare(next.id, { ...next.options, registration: next.registration });
           await workers.get(next.id)?.catch(() => {});
         } catch (err) {
           // Refused when its turn came (started by hand meanwhile, a saved crawl, removed): say so and go on.
@@ -527,7 +527,7 @@ export function createApi(deps: ApiDeps) {
           if (!(err instanceof DocifyError)) throw err;
           return { id, outcome: "refused" as const, code: err.code, error: err.message };
         }
-        queue.push({ id, group: group.name, registration: registrationOf(docify.requireSource(id)), options: { graph: b.graph, force: b.force } });
+        queue.push({ id, group: group.name, registration: sourceRegistration(docify.requireSource(id)), options: { graph: b.graph, force: b.force } });
         return { id, outcome: "queued" as const, position: queue.length };
       });
       const queued = outcomes.filter((o) => o.outcome === "queued").length;
@@ -763,7 +763,7 @@ export function createApi(deps: ApiDeps) {
           // Unreadable stats are an error like crawl_unreadable: guessing would report a document in the graph.
           const unreadable = () => new DocifyError("generation_unreadable", `the stats of generation ${generation.id} of ${source.id} cannot be read`);
           let stats: unknown;
-          try { stats = JSON.parse(generation.stats || "{}"); } catch { throw unreadable(); }
+          try { stats = JSON.parse(generation.stats); } catch { throw unreadable(); }
           if (!stats || typeof stats !== "object" || Array.isArray(stats)) throw unreadable();
           const listed = (stats as { graphMissing?: unknown }).graphMissing;
           if (listed !== undefined && !(Array.isArray(listed) && listed.every((p) => typeof p === "string"))) throw unreadable();
