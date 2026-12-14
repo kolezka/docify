@@ -177,3 +177,35 @@ export function project(vp: Float32Array, x: number, y: number, z: number): { nx
   const cw = vp[3]! * x + vp[7]! * y + vp[11]! * z + vp[15]!;
   return { nx: cx / cw, ny: cy / cw, depth: cw };
 }
+
+// Orbit inertia: a flick keeps turning after release and slows with this time constant (ms).
+export const SPIN_MS = 320;
+// Turn rates in radians per ms.
+export interface Spin {
+  yaw: number;
+  pitch: number;
+}
+export interface DragVelocity extends Spin {
+  t: number;
+}
+
+// Smoothed drag velocity after an orbit move of dYaw, dPitch at time `now` (ms).
+export function trackVelocity(v: DragVelocity, dYaw: number, dPitch: number, now: number): DragVelocity {
+  const dt = Math.max(1, now - v.t);
+  return { yaw: v.yaw * 0.5 + (dYaw / dt) * 0.5, pitch: v.pitch * 0.5 + (dPitch / dt) * 0.5, t: now };
+}
+
+// The spin a release starts, or null: only when the pointer was still moving (last move under 80 ms ago)
+// and fast enough. Capped so a wild flick does not whirl.
+export function releaseSpin(v: DragVelocity | null, now: number): Spin | null {
+  if (!v || now - v.t >= 80 || Math.abs(v.yaw) + Math.abs(v.pitch) <= 3e-4) return null;
+  return { yaw: clamp(v.yaw, -0.02, 0.02), pitch: clamp(v.pitch, -0.015, 0.015) };
+}
+
+// One frame of spin: the camera turned by the current rate, and the slower rate after it, or null once it stops.
+export function stepSpin(c: Camera, spin: Spin, dt: number): { camera: Camera; spin: Spin | null } {
+  const camera = orbit(c, spin.yaw * dt, spin.pitch * dt);
+  const decay = Math.exp(-dt / SPIN_MS);
+  const next = { yaw: spin.yaw * decay, pitch: spin.pitch * decay };
+  return { camera, spin: Math.abs(next.yaw) + Math.abs(next.pitch) < 2e-5 ? null : next };
+}
