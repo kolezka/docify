@@ -1,10 +1,9 @@
 <script lang="ts">
-  import StatusIcon from "../components/StatusIcon.svelte";
-  import ThemeSwitch from "../components/ThemeSwitch.svelte";
+  import { Alert } from "../components/ui/alert/index.ts";
   import { errorText } from "../lib/api.ts";
   import { signInNote } from "../lib/access.ts";
   import { session } from "../lib/session.svelte.ts";
-  import { button, notice } from "../lib/ui.ts";
+  import { buttonVariants, cn } from "../lib/ui.ts";
 
   // Shown instead of the app while nobody is signed in, or while the account waits for approval.
   // It says why an account is needed before asking for one (HIG Managing accounts).
@@ -45,40 +44,31 @@
   }
 </script>
 
-<div class="flex h-dvh flex-col">
-  <div class="flex justify-end px-4 pt-3"><ThemeSwitch /></div>
-  <main class="flex min-h-0 flex-1 items-center justify-center px-6 pb-16">
-    <div class="w-full max-w-[380px] text-center">
-      <h1 class="text-[26px] leading-8 font-bold">Docify</h1>
-      {#if session.error}
-        <div class={notice({ tone: "bad", class: "mt-5 text-left" })} role="alert"><StatusIcon tone="bad" class="mt-0.5" /><span class="break-words">{session.error}</span></div>
-        <button type="button" class={button({ size: "md", class: "mt-5" })} disabled={busy} onclick={check}>Try Again</button>
-      {:else if !session.user}
-        <p class="mt-2 text-[13px] leading-[18px] text-label2">
-          Sign in to search the documentation on this server. Its administrators decide who gets in.
-        </p>
-        {#if result}
-          <div class={notice({ tone: "warn", class: "mt-5 text-left" })} role="status"><StatusIcon tone="warn" class="mt-0.5" /><span>{result}</span></div>
-        {/if}
-        <!-- A plain link: the page policy allows no form posts, and GitHub needs a top-level visit. -->
-        <a href="/auth/github" class={button({ intent: "primary", size: "md", class: "mt-5 h-8 px-5" })}>Sign In with GitHub</a>
-        <p class="mt-3 text-[11px] leading-[14px] text-label2">{signInNote(session.asks)}</p>
-      {:else}
-        <h2 class="mt-5 text-[17px] leading-[22px] font-semibold">{session.user.status === "pending" ? "Waiting for Approval" : "Account Disabled"}</h2>
-        <p class="mt-2 text-[13px] leading-[18px] text-label2">
-          You are signed in as <span class="font-medium text-label">{session.user.login}</span>.
-          {session.user.status === "pending"
-            ? "An administrator of this server has to approve the account before you can search."
-            : "Ask an administrator of this server to enable it."}
-        </p>
-        {#if error}
-          <div class={notice({ tone: "bad", class: "mt-5 text-left" })} role="alert"><StatusIcon tone="bad" class="mt-0.5" /><span class="break-words">{error}</span></div>
-        {/if}
-        <div class="mt-5 flex justify-center gap-2.5">
-          <button type="button" class={button({ size: "md" })} disabled={busy} onclick={signOut}>Sign Out</button>
-          <button type="button" class={button({ intent: "primary", size: "md" })} disabled={busy} onclick={check}>Check Again</button>
-        </div>
-      {/if}
-    </div>
+<div class="grid h-dvh place-items-center bg-sidebar px-4">
+  <main class="w-[360px] max-w-full rounded-xl border border-border bg-background p-6 text-center">
+    <span class="mx-auto grid size-10 place-items-center rounded-lg bg-primary text-[15px] font-semibold text-primary-foreground" aria-hidden="true">D</span>
+    {#if session.error}
+      <h1 class="mt-3 text-[20px] font-semibold">Docify</h1>
+      <Alert tone="bad" class="mt-5 text-left">{session.error}</Alert>
+      <button type="button" class={cn(buttonVariants({ variant: "outline" }), "mt-5")} disabled={busy} onclick={check}>Try Again</button>
+    {:else if !session.user}
+      <h1 class="mt-3 text-[20px] font-semibold">Sign in to Docify</h1>
+      <p class="mt-1 text-[14px] text-muted-foreground">Sign in to search the documentation on this server. Its administrators decide who gets in.</p>
+      {#if result}<Alert tone="warn" class="mt-5 text-left">{result}</Alert>{/if}
+      <!-- A plain link: the page policy allows no form posts, and GitHub needs a top-level visit. -->
+      <a href="/auth/github" class={cn(buttonVariants({ variant: "default" }), "mt-5 w-full")}>Sign in with GitHub</a>
+      <p class="mt-3 text-[12px] leading-4 text-muted-foreground">{signInNote(session.asks)}</p>
+    {:else}
+      <h1 class="mt-3 text-[20px] font-semibold">{session.user.status === "pending" ? "Waiting for approval" : "Account disabled"}</h1>
+      <p class="mt-1 text-[14px] text-muted-foreground">
+        You are signed in as <span class="font-medium text-foreground">{session.user.login}</span>.
+        {session.user.status === "pending" ? "An administrator of this server has to approve the account before you can search." : "Ask an administrator of this server to enable it."}
+      </p>
+      {#if error}<Alert tone="bad" class="mt-5 text-left">{error}</Alert>{/if}
+      <div class="mt-5 flex justify-center gap-2">
+        <button type="button" class={buttonVariants({ variant: "outline" })} disabled={busy} onclick={signOut}>Sign Out</button>
+        <button type="button" class={buttonVariants({ variant: "default" })} disabled={busy} onclick={check}>Check Again</button>
+      </div>
+    {/if}
   </main>
 </div>

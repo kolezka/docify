@@ -42,6 +42,8 @@ test("live source updates preserve the document tree until the active generation
   };
   try {
     win.sessionStorage.setItem("docify-nav", JSON.stringify({ view: "source", sourceId: "fixture" }));
+    // The tree is on the source page's Documents tab.
+    win.sessionStorage.setItem("docify-source-tab", "documents");
     win.document.body.innerHTML = '<div id="app"></div>';
     win.eval(await script.body.text());
     await until(() => !!win.document.querySelector("details"));

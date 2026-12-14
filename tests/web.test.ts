@@ -69,7 +69,8 @@ test("the UI bundle compiles Svelte and includes component classes when built fr
     const assets = await uiAssets();
     const pick = (ext) => [...assets].find(([p]) => p.endsWith(ext))[1].body.text();
     const [css, js] = await Promise.all([pick(".css"), pick(".js")]);
-    console.log(JSON.stringify({ tokens: css.includes(".bg-window") && css.includes("--hig-window"), component: css.includes(".bg-seg-on"), source: js.includes("Update Without Graph"), logs: js.includes("Filter lines") && js.includes("No warnings or errors") }));
+    // .bg-sidebar comes from the theme tokens in app.css, .twin-selected only from the sidebar component.
+    console.log(JSON.stringify({ tokens: css.includes(".bg-sidebar") && css.includes("--sidebar"), component: css.includes(".twin-selected") && css.includes(".bg-graph-canvas"), source: js.includes("Update Without Graph"), logs: js.includes("Filter lines") && js.includes("No warnings or errors") }));
   `;
   const proc = Bun.spawn(["bun", "-e", script], { cwd: tempDir("docify-cwd-"), stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = [await new Response(proc.stdout).text(), await new Response(proc.stderr).text(), await proc.exited];

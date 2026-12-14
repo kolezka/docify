@@ -1,18 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { RefreshCw, X } from "@lucide/svelte";
+  import { AtSign, Building2, Mail, RefreshCw, X } from "@lucide/svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
-  import Group from "../components/Group.svelte";
-  import Row from "../components/Row.svelte";
-  import StatusChip from "../components/StatusChip.svelte";
-  import StatusIcon from "../components/StatusIcon.svelte";
-  import Toolbar from "../components/Toolbar.svelte";
+  import ViewToolbar from "../components/ViewToolbar.svelte";
+  import { Alert } from "../components/ui/alert/index.ts";
+  import { Badge } from "../components/ui/badge/index.ts";
+  import * as Select from "../components/ui/select/index.ts";
   import { access } from "../lib/access.svelte.ts";
   import { KINDS, admittedBy, removeMessage, ruleDetail, type Outsiders, type RuleInfo, type RuleKind } from "../lib/access.ts";
   import { ApiError, api, errorText } from "../lib/api.ts";
   import { ago } from "../lib/format.ts";
   import { users, type UserInfo } from "../lib/users.svelte.ts";
-  import { button, capsule, capsuleButton, input, notice, popup, row, type ChipTone } from "../lib/ui.ts";
+  import { button, buttonVariants, card, cn, input, sectionHint, type ChipTone } from "../lib/ui.ts";
 
   // The administration panel: who gets in, approving sign-ups, roles, disabling and removing accounts.
   let busy = $state(false);
@@ -94,8 +93,8 @@
     if (u.status === "disabled") return { tone: "neutral", label: "Disabled" };
     return u.role === "admin" ? { tone: "ok", label: "Administrator" } : { tone: "ok", label: "Member" };
   }
-  const rowClass = "flex-wrap [&>div:first-child]:min-w-40";
-  const controls = "ml-auto flex shrink-0 items-center gap-2";
+  const initials = (login: string) => login.replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || "?";
+  const KIND_ICON = { org: Building2, login: AtSign, email: Mail } as const;
   function detail(u: UserInfo): string {
     if (u.self) return "You";
     if (u.named) return "Named in DOCIFY_ADMINS";
@@ -104,121 +103,124 @@
   }
 </script>
 
-<Toolbar>
-  <span class="flex-1"></span>
-  <span class={capsule()}>
-    <button type="button" class={capsuleButton({ class: "px-0" })} aria-label="Refresh" title="Refresh" disabled={busy} onclick={() => run(async () => {})}><RefreshCw size={14} /></button>
-  </span>
-</Toolbar>
+{#snippet person(u: UserInfo, sub: string, controls: import("svelte").Snippet)}
+  <div class="flex flex-wrap items-center gap-3 border-t border-border px-4 py-3 first:border-t-0">
+    <span class="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-[12px] font-medium" aria-hidden="true">{initials(u.login)}</span>
+    <div class="min-w-40 flex-1"><p class="font-medium">{title(u)}</p><p class="text-[12px] text-muted-foreground">{sub}</p></div>
+    <div class="ml-auto flex shrink-0 items-center gap-2">{@render controls()}</div>
+  </div>
+{/snippet}
+
+<ViewToolbar title="Users">
+  {#snippet trailing()}
+    <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} aria-label="Refresh" title="Refresh" disabled={busy} onclick={() => run(async () => {})}><RefreshCw size={16} strokeWidth={1.75} /></button>
+  {/snippet}
+</ViewToolbar>
 
 <div class="min-h-0 flex-1 overflow-y-auto">
-  <div class="mx-auto max-w-[720px] px-8 pt-2 pb-10">
-    <h1 class="text-[26px] leading-8 font-bold">Users</h1>
-    <p class="mt-2 text-[13px] leading-[18px] text-label2">
-      People sign in with GitHub. Members search and read; administrators also manage sources, settings, backups and these accounts.
-    </p>
+  <div class="mx-auto max-w-[760px] px-8 pt-6 pb-12 max-sm:px-4">
+    <p class="text-[14px] text-muted-foreground">People sign in with GitHub. Members search and read; administrators also manage sources, settings, backups and these accounts.</p>
 
     {#if error || users.error || access.error}
-      <div class={notice({ tone: "bad", class: "mt-4" })} role="alert">
-        <StatusIcon tone="bad" class="mt-0.5" />
-        <span class="min-w-0 flex-1 break-words">{error || users.error || access.error}</span>
-        {#if error}<button type="button" class="shrink-0 rounded text-bad-text" aria-label="Dismiss" onclick={() => (error = "")}><X size={14} /></button>{/if}
-      </div>
+      <Alert tone="bad" class="mt-4">
+        {error || users.error || access.error}
+        {#snippet action()}{#if error}<button type="button" class="shrink-0 rounded text-muted-foreground hover:text-foreground" aria-label="Dismiss" onclick={() => (error = "")}><X size={16} strokeWidth={1.75} /></button>{/if}{/snippet}
+      </Alert>
     {/if}
 
     {#if users.list === null}
-      {#if !users.error}<p class="mt-6 text-[13px] text-label2">Loading accounts…</p>{/if}
+      {#if !users.error}<p class="mt-6 text-[13px] text-muted-foreground" role="status">Loading accounts…</p>{/if}
     {:else}
       {#if waiting.length}
-        <Group title="Waiting for approval" hint="A waiting account can sign in but sees nothing until you approve it.">
-          {#each waiting as u (u.id)}
-            <Row label={title(u)} sub={`Signed up ${ago(u.createdAt)}`} class={rowClass}>
-              <span class={controls}>
+        <section class="mt-8">
+          <h2 class="mb-2 flex items-center gap-2 px-1 text-[15px] font-semibold">Waiting for approval <span class="rounded-full bg-muted px-1.5 font-mono text-[12px] font-medium">{waiting.length}</span></h2>
+          <div class={card}>
+            {#each waiting as u (u.id)}
+              {#snippet controls()}
                 <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRemove(u)}>Remove…</button>
                 <button type="button" class={button({ intent: "primary", size: "xs" })} disabled={busy} onclick={() => patch(u, { status: "active" })}>Approve</button>
-              </span>
-            </Row>
-          {/each}
-        </Group>
+              {/snippet}
+              {@render person(u, `Signed up ${ago(u.createdAt)}`, controls)}
+            {/each}
+          </div>
+          <p class={sectionHint}>A waiting account can sign in but sees nothing until you approve it.</p>
+        </section>
       {/if}
 
       {#if access.info}
         {@const info = access.info}
-        <Group title="Access list">
-          {#each info.rules as rule (rule.id)}
-            <Row label={rule.value} sub={ruleDetail(rule)} class={rowClass}>
-              <span class={controls}>
+        <section class="mt-8">
+          <h2 class="mb-2 px-1 text-[15px] font-semibold">Access list</h2>
+          <div class={card}>
+            {#each info.rules as rule (rule.id)}
+              {@const Icon = KIND_ICON[rule.kind] ?? AtSign}
+              <div class="flex flex-wrap items-center gap-3 border-t border-border px-4 py-3 first:border-t-0">
+                <Icon size={16} strokeWidth={1.75} class="text-muted-foreground" aria-hidden="true" />
+                <div class="min-w-40 flex-1"><p class="font-medium break-all">{rule.value}</p><p class="text-[12px] text-muted-foreground">{ruleDetail(rule)}</p></div>
                 <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askDrop(rule)}>Remove…</button>
-              </span>
-            </Row>
-          {:else}
-            <p class={row({ class: "text-[13px] text-label2" })}>No entries. Nobody gets in without your approval.</p>
-          {/each}
-          <form class={row({ class: "flex-wrap gap-2" })} onsubmit={addRule} novalidate>
-            <select class={popup()} aria-label="Kind of entry" bind:value={kind} disabled={busy} onchange={() => (addError = "")}>
-              {#each KINDS as k (k.kind)}<option value={k.kind}>{k.label}</option>{/each}
-            </select>
-            <input
-              class={input({ invalid: !!addError, class: "min-w-40 flex-1" })}
-              aria-label={entry.label}
-              aria-invalid={!!addError}
-              aria-describedby="access-hint"
-              placeholder={entry.placeholder}
-              maxlength="254"
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              bind:value
-              oninput={() => (addError = "")}
-              disabled={busy}
-            />
-            <button type="submit" class={button({ intent: "primary", size: "xs", class: "ml-auto" })} disabled={busy || !value.trim()}>Add</button>
-          </form>
-          <Row label="Everyone else" sub="People who match no entry" class={rowClass}>
-            <span class={controls}>
-              <select class={popup()} aria-label="Everyone else" value={info.outsiders} disabled={busy} onchange={(e) => setOutsiders(e.currentTarget.value as Outsiders)}>
-                <option value="pending">Wait for approval</option>
-                <option value="refuse">Are refused</option>
-              </select>
-            </span>
-          </Row>
-          {#snippet footer()}
-            <p id="access-hint" class="mx-3.5 mt-1.5 text-[11px] leading-[14px] {addError ? 'font-medium text-bad-text' : 'text-label2'}" role={addError ? "alert" : undefined}>
-              {addError || `${entry.hint} A person who matches an entry gets in as a member when they sign in.`}
-            </p>
-          {/snippet}
-        </Group>
+              </div>
+            {:else}
+              <p class="px-4 py-3 text-[13px] text-muted-foreground">No entries. Nobody gets in without your approval.</p>
+            {/each}
+            <form class="flex flex-wrap items-center gap-2 border-t border-border px-4 py-3" onsubmit={addRule} novalidate>
+              <Select.Root type="single" value={kind} onValueChange={(v) => v && ((kind = v as RuleKind), (addError = ""))} items={KINDS.map((k) => ({ value: k.kind, label: k.label }))} disabled={busy}>
+                <Select.Trigger class="w-[156px]" aria-label={`Kind of entry: ${entry.label}`}><span class="min-w-0 flex-1 truncate text-left">{entry.label}</span></Select.Trigger>
+                <Select.Content>{#each KINDS as k (k.kind)}<Select.Item value={k.kind} label={k.label} />{/each}</Select.Content>
+              </Select.Root>
+              <input
+                class={input({ invalid: !!addError, class: "min-w-40 flex-1" })}
+                aria-label={entry.label}
+                aria-invalid={!!addError}
+                aria-describedby="access-hint"
+                placeholder={entry.placeholder}
+                maxlength="254"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                bind:value
+                oninput={() => (addError = "")}
+                disabled={busy}
+              />
+              <button type="submit" class={button({})} disabled={busy || !value.trim()}>Add</button>
+            </form>
+            <div class="flex flex-wrap items-center gap-3 border-t border-border px-4 py-3">
+              <div class="min-w-40 flex-1"><p class="font-medium">Everyone else</p><p class="text-[12px] text-muted-foreground">People who match no entry</p></div>
+              <Select.Root type="single" value={info.outsiders} onValueChange={(v) => v && setOutsiders(v as Outsiders)} items={[{ value: "pending", label: "Wait for approval" }, { value: "refuse", label: "Are refused" }]} disabled={busy}>
+                <Select.Trigger class="w-[176px]" aria-label="Everyone else"><span class="min-w-0 flex-1 truncate text-left">{info.outsiders === "refuse" ? "Are refused" : "Wait for approval"}</span></Select.Trigger>
+                <Select.Content align="end"><Select.Item value="pending" label="Wait for approval" /><Select.Item value="refuse" label="Are refused" /></Select.Content>
+              </Select.Root>
+            </div>
+          </div>
+          <p id="access-hint" class={cn(sectionHint, addError && "font-medium text-bad")} role={addError ? "alert" : undefined}>{addError || `${entry.hint} A person who matches an entry gets in as a member when they sign in.`}</p>
+        </section>
       {/if}
 
-      <Group title="Accounts" hint="Administrators named in DOCIFY_ADMINS are changed in that variable, not here. You cannot change your own account.">
-        {#each people as u (u.id)}
-          {@const s = chipFor(u)}
-          <Row label={title(u)} sub={detail(u)} class={rowClass}>
-            <span class={controls}>
-            {#if u.self || u.named}
-              <StatusChip tone={s.tone} label={s.label} />
-            {:else if u.status === "disabled"}
-              <StatusChip tone={s.tone} label={s.label} />
-              <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => patch(u, { status: "active" })}>Enable</button>
-              <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRemove(u)}>Remove…</button>
-            {:else}
-              <select
-                class={popup()}
-                aria-label={`Role of ${u.login}`}
-                value={u.role}
-                disabled={busy}
-                onchange={(e) => patch(u, { role: e.currentTarget.value as "admin" | "member" })}
-              >
-                <option value="member">Member</option>
-                <option value="admin">Administrator</option>
-              </select>
-              <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => patch(u, { status: "disabled" })}>Disable</button>
-              <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRemove(u)}>Remove…</button>
-            {/if}
-            </span>
-          </Row>
-        {/each}
-      </Group>
+      <section class="mt-8">
+        <h2 class="mb-2 px-1 text-[15px] font-semibold">Accounts</h2>
+        <div class={card}>
+          {#each people as u (u.id)}
+            {@const st = chipFor(u)}
+            {#snippet controls()}
+              {#if u.self || u.named}
+                <Badge tone={st.tone} label={st.label} />
+              {:else if u.status === "disabled"}
+                <Badge tone={st.tone} label={st.label} />
+                <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => patch(u, { status: "active" })}>Enable</button>
+                <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRemove(u)}>Remove…</button>
+              {:else}
+                <Select.Root type="single" value={u.role} onValueChange={(v) => v && v !== u.role && patch(u, { role: v as "admin" | "member" })} items={[{ value: "member", label: "Member" }, { value: "admin", label: "Administrator" }]} disabled={busy}>
+                  <Select.Trigger class="h-7 w-[148px]" aria-label={`Role of ${u.login}`}><span class="min-w-0 flex-1 truncate text-left">{u.role === "admin" ? "Administrator" : "Member"}</span></Select.Trigger>
+                  <Select.Content align="end"><Select.Item value="member" label="Member" /><Select.Item value="admin" label="Administrator" /></Select.Content>
+                </Select.Root>
+                <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => patch(u, { status: "disabled" })}>Disable</button>
+                <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRemove(u)}>Remove…</button>
+              {/if}
+            {/snippet}
+            {@render person(u, detail(u), controls)}
+          {/each}
+        </div>
+        <p class={sectionHint}>Administrators named in DOCIFY_ADMINS are changed in that variable, not here. You cannot change your own account.</p>
+      </section>
     {/if}
   </div>
 </div>
