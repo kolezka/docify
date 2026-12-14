@@ -12,6 +12,8 @@ export function prepareSource(s: Pick<SourceInfo, "id" | "savedCrawl">, opts: { 
 }
 
 export const cancelSource = (id: string) => api(`${path(id)}/cancel`, { method: "POST", body: {} });
+// Stops the prepare and keeps the pages crawled so far; offered only where canPause says so.
+export const pauseSource = (id: string) => api(`${path(id)}/pause`, { method: "POST", body: {} });
 export const removeSource = (id: string) => api(path(id), { method: "DELETE", body: {} });
 export const exportSource = (id: string) => downloadSource(id);
 export const dequeueSource = (id: string) => api(`/api/queue/${encodeURIComponent(id)}`, { method: "DELETE", body: {} });

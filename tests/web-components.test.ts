@@ -69,3 +69,27 @@ test("the group dialog shows a refusal message outside the non-shrinking status 
   walk(parse(src, { modern: true }).fragment, false);
   expect(offenders).toEqual([]);
 });
+
+// The page header offers Pause next to Cancel while a crawl can keep its pages; the sidebar menu of a
+// running source offered only Cancel, so stopping from the sidebar always meant losing the pages.
+test("the sidebar menu of a running source offers Pause when the page header does", async () => {
+  const { parse } = await import("svelte/compiler");
+  const src = readFileSync(join(WEB, "components/Sidebar.svelte"), "utf8");
+  let running = "";
+  const walk = (node: any) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "IfBlock" && src.slice(node.test.start, node.test.end) === 's.status === "preparing"') {
+      const nodes = node.consequent.nodes;
+      running = src.slice(nodes[0].start, nodes[nodes.length - 1].end);
+    }
+    for (const key of ["fragment", "nodes", "consequent", "alternate", "body"]) {
+      const child = node[key];
+      if (Array.isArray(child)) for (const c of child) walk(c);
+      else if (child) walk(child);
+    }
+  };
+  walk(parse(src, { modern: true }).fragment);
+  expect(running).toContain(">Cancel<");
+  // Same rule as the header (canPause), same request (pauseSource), shown with the Pause label.
+  expect({ rule: running.includes("canPause(s)"), request: running.includes("pauseSource(s.id)"), label: />Pause</.test(running) }).toEqual({ rule: true, request: true, label: true });
+});
