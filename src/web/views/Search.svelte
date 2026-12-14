@@ -76,22 +76,36 @@
     void runSearch();
   }
 
+  // A search asked for while one runs is not dropped: it runs when the current one ends, with the query and
+  // scope as they are then, and the outdated answer is not shown.
+  let searchAgain = false;
   async function runSearch() {
-    if (!query.trim() || searching) return;
+    if (!query.trim()) return;
+    if (searching) {
+      searchAgain = true;
+      return;
+    }
     searching = true;
     error = "";
     // A scope names one source by id, which is exact even when two sources share a library and version.
     const body: Record<string, unknown> = { query, mode, maxTokens: Number(maxTokens), graphWeight: Number(graphWeight), ...scopeBody(scope === "all" ? "" : scope, list) };
     try {
-      result = await api<SearchResult>("/api/search", { method: "POST", body });
-      agentTab = false;
-      passage = null;
-      selected = null;
-      if (result.hits[0]) void open(result.hits[0]);
+      const answer = await api<SearchResult>("/api/search", { method: "POST", body });
+      if (!searchAgain) {
+        result = answer;
+        agentTab = false;
+        passage = null;
+        selected = null;
+        if (answer.hits[0]) void open(answer.hits[0]);
+      }
     } catch (err) {
-      error = errorText(err);
+      if (!searchAgain) error = errorText(err);
     } finally {
       searching = false;
+      if (searchAgain) {
+        searchAgain = false;
+        void runSearch();
+      }
     }
   }
 

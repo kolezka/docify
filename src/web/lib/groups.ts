@@ -55,10 +55,14 @@ export interface PlanRow {
   also: string[];
 }
 
-// `waiting` holds the ids in the prepare queue. Retry failed takes failed and stopped sources, as the server does.
+// What Retry failed takes: failed and stopped members, as the server does.
+export function retryable<T extends Grouped & Pick<SourceInfo, "state">>(list: T[], group: string): T[] {
+  return groupMembers(list, group).filter((s) => s.state === "failed" || s.state === "stale");
+}
+
+// `waiting` holds the ids in the prepare queue.
 export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean, waiting: ReadonlySet<string> = new Set()): PlanRow[] {
-  return groupMembers(list, group)
-    .filter((s) => !failedOnly || s.state === "failed" || s.state === "stale")
+  return (failedOnly ? retryable(list, group) : groupMembers(list, group))
     .map((s) => {
       const also = s.groups.filter((g) => g !== group);
       const st = rowStatus(s, waiting.has(s.id));
@@ -66,7 +70,9 @@ export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean
       if (st === "waiting") return { id: s.id, run: false, text: "Skipped: already waiting", tone: "muted", also };
       if (st === "failed") return { id: s.id, run: true, text: "Will prepare · failed last time", tone: "bad", also };
       if (st === "stale") return { id: s.id, run: true, text: "Will prepare · last update stopped", tone: "warn", also };
-      if (st === "paused") return { id: s.id, run: true, text: "Will continue from the saved pages", tone: "plain", also };
+      // The server refuses a plain prepare while saved pages are held (crawl_saved) or unreadable (crawl_unreadable).
+      if (st === "paused") return { id: s.id, run: false, text: "Skipped: has saved pages, continue or start over on its page", tone: "muted", also };
+      if (s.savedCrawl?.status === "unreadable") return { id: s.id, run: false, text: "Skipped: saved pages cannot be read, see its page", tone: "bad", also };
       return { id: s.id, run: true, text: "Will prepare", tone: "plain", also };
     });
 }

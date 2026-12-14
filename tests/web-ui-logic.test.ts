@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addGroup, groupPlan, outcomeText, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
+import { addGroup, groupPlan, outcomeText, retryable, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
 import { filterChips, filterLog, isFiltered, levelCounts, logQuery, newSince, NO_FILTER, searchOf, statusList, tokensText, type LogRow } from "../src/web/lib/log-filter.ts";
 import { groupSummary, homeGroup, otherGroups, parseView, pickSelectedRow, viewSections } from "../src/web/lib/sidebar-groups.ts";
 import { failedIn, rowDetail, rowStatus } from "../src/web/lib/source-row.ts";
@@ -130,6 +130,26 @@ describe("groups", () => {
     expect(groupPlan(list, "mobile", false).find((p) => p.id === "apple")?.also).toEqual(["design"]);
   });
 
+  test("the plan skips a member with a held saved crawl, as the server refuses it with crawl_saved", () => {
+    const held = source("docs", ["web"], { savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
+    expect(groupPlan([held], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: has saved pages, continue or start over on its page"]]);
+    const failedHeld = source("docs", ["web"], { state: "failed", savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
+    expect(groupPlan([failedHeld], "web", true).map((p) => p.run)).toEqual([false]);
+    // Saved pages not held (a failed crawl) do not block a plain prepare.
+    const loose = source("docs", ["web"], { state: "failed", savedCrawl: { status: "ok", held: false, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
+    expect(groupPlan([loose], "web", false).map((p) => p.run)).toEqual([true]);
+    // An unreadable summary is refused with crawl_unreadable.
+    const broken = source("docs", ["web"], { savedCrawl: { status: "unreadable" } });
+    expect(groupPlan([broken], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: saved pages cannot be read, see its page"]]);
+  });
+
+  test("Retry failed counts failed and stopped members, the set groupPlan and the server retry", () => {
+    const members = [source("a", ["g"], { state: "failed" }), source("b", ["g"], { state: "stale" }), source("c", ["g"]), source("d", ["other"], { state: "failed" })];
+    expect(retryable(members, "g").map((s) => s.id)).toEqual(["a", "b"]);
+    expect(retryable([source("b", ["g"], { state: "stale" })], "g")).toHaveLength(1);
+    expect(groupPlan(members, "g", true).map((p) => p.id)).toEqual(retryable(members, "g").map((s) => s.id));
+  });
+
   test("group outcomes are read from the server's shape; an unknown shape is null, not empty", () => {
     const parsed = parseGroupOutcome({ group: "kotlin", sources: [{ id: "a", outcome: "queued", position: 1 }, { id: "b", outcome: "refused", code: "crawl_saved", error: "b has saved pages" }] });
     expect(parsed).toEqual([
@@ -220,6 +240,12 @@ describe("log filter", () => {
     expect(searchOf(agent(5, "docs_search expect actual in group:kotlin: ok, 900 tokens"))).toEqual({ query: "expect actual", scope: "group:kotlin" });
     expect(searchOf(agent(5, "docs_search a in group:kotlin, apple-his@unknown: ok, 900 tokens"))).toEqual({ query: "a", scope: "all" });
     // Several queries, another tool, or a line that is not an agent request: nothing to reopen.
+    // " in " inside the query: only a trailing list of ids or groups is a scope.
+    expect(searchOf(agent(5, "docs_search how to log in svelte: ok, 900 tokens"))).toEqual({ query: "how to log in svelte", scope: "all" });
+    expect(searchOf(agent(5, "docs_search sign in with apple in apple-his@unknown: ok, 900 tokens"))).toEqual({ query: "sign in with apple", scope: "apple-his@unknown" });
+    expect(searchOf(agent(5, "docs_search log in svelte in group:web: ok, 900 tokens (Claude Code)"))).toEqual({ query: "log in svelte", scope: "group:web" });
+    // A clipped summary has lost the end of the query or its scope: nothing to reopen.
+    expect(searchOf(agent(5, `docs_search ${"word ".repeat(60).slice(0, 299)}…: ok, 900 tokens`))).toBeNull();
     expect(searchOf(agent(5, "docs_search a | b: ok,no_match, 900 tokens"))).toBeNull();
     expect(searchOf(agent(5, "docs_read p_80cfc9549017204c5983: ok, 296 tokens", { tool: "docs_read" }))).toBeNull();
     expect(searchOf(line(5, { text: "docs_search x: ok, 1 tokens" }))).toBeNull();

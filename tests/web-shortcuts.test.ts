@@ -36,3 +36,13 @@ test("only form fields and editable content count as typing targets", () => {
   expect(isEditableTarget({ tagName: "BUTTON" } as unknown as EventTarget)).toBe(false);
   expect(isEditableTarget({ tagName: "INPUT" } as unknown as EventTarget)).toBe(true);
 });
+
+test("Option+digit switches views from a text field too; Option+letter keeps typing there", () => {
+  const field = { tagName: "INPUT" } as unknown as EventTarget;
+  expect(matchShortcut(press({ code: "Digit1", target: field }), shortcuts, false)?.code).toBe("Digit1");
+  expect(matchShortcut(press({ code: "Digit1", target: { tagName: "DIV", isContentEditable: true } as unknown as EventTarget }), shortcuts, false)?.code).toBe("Digit1");
+  expect(matchShortcut(press({ code: "KeyN", target: field }), shortcuts, false)).toBeNull();
+  // Still not while composing or inside a modal.
+  expect(matchShortcut(press({ code: "Digit1", target: field, isComposing: true }), shortcuts, false)).toBeNull();
+  expect(matchShortcut(press({ code: "Digit1", target: field }), shortcuts, true)).toBeNull();
+});

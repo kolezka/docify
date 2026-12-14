@@ -1,5 +1,5 @@
 import { session } from "./session.svelte.ts";
-import { matchShortcut } from "./shortcuts.ts";
+import { matchShortcut, MODAL_SELECTOR } from "./shortcuts.ts";
 
 // Which view the window shows. "source" shows one source's page; the add sheet opens over any view.
 export type View = "search" | "graph" | "logs" | "settings" | "users" | "account" | "source";
@@ -145,7 +145,7 @@ export function registerQueryFocus(fn: (() => void) | null) {
   focusQuery = fn;
 }
 
-const modalOpen = () => document.querySelector("dialog[open], [role=dialog][data-state=open], [role=alertdialog][data-state=open]") !== null;
+const modalOpen = () => document.querySelector(MODAL_SELECTOR) !== null;
 
 export function handleShortcut(event: KeyboardEvent): boolean {
   if (!session.ready) return false;

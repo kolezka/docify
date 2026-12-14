@@ -111,18 +111,23 @@ export function plainLines(lines: LogRow[], times: boolean): string {
 }
 
 // The query and scope of a docs_search line, for Open in Search. The server writes
-// `docs_search <query or q1 | q2> in <scope>: <status>, <n> tokens (<client>)`; a scope is source ids and
-// group:<name> entries. Several queries and library scopes are not reopened, since Search takes one of each.
+// `docs_search <query or q1 | q2>[ in <scope>]: <status>, <n> tokens (<client>)`, and a query may contain
+// " in " itself, so only a trailing " in " followed by a list of source ids or group:<name> entries counts
+// as a scope; a library scope (no "@") reads as part of the query. A structured field in the log would be exact.
+// Several queries, several scope entries and clipped summaries are not reopened.
+const SCOPE_ENTRY = /^(group:[a-z0-9][a-z0-9._-]*|[^\s,@]+@[^\s,@]+)$/;
 export function searchOf(line: Pick<LogRow, "text" | "tool" | "kind">): { query: string; scope: string } | null {
   if (line.kind !== "agent" || line.tool !== "docs_search") return null;
-  const m = /^docs_search (.+?)(?: in (.+?))?: [a-z_,]+, \d+ tokens(?: \(.*\))?$/.exec(line.text);
-  if (!m || m[1]!.includes(" | ")) return null;
-  const scope = m[2] ?? "";
-  if (!scope) return { query: m[1]!, scope: "all" };
-  const parts = scope.split(", ");
-  // One group or one source id maps to a Search scope; anything else searches all sources.
-  if (parts.length === 1) return { query: m[1]!, scope: parts[0]!.startsWith("group:") ? parts[0]! : parts[0]!.includes("@") ? parts[0]! : "all" };
-  return { query: m[1]!, scope: "all" };
+  const m = /^docs_search (.+): [a-z_,]+, \d+ tokens(?: \(.*\))?$/.exec(line.text);
+  if (!m) return null;
+  const summary = m[1]!;
+  // clipText in src/mcp/tools.ts ends a clipped summary with an ellipsis.
+  if (summary.endsWith("…") || summary.includes(" | ")) return null;
+  const cut = summary.lastIndexOf(" in ");
+  const parts = cut > 0 ? summary.slice(cut + 4).split(", ") : [];
+  if (!parts.length || !parts.every((p) => SCOPE_ENTRY.test(p))) return { query: summary, scope: "all" };
+  const query = summary.slice(0, cut);
+  return { query, scope: parts.length === 1 ? parts[0]! : "all" };
 }
 
 // One badge per status: a search with several queries reports them joined by commas.
