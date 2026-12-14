@@ -68,11 +68,12 @@ export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean
       const st = rowStatus(s, waiting.has(s.id));
       if (st === "preparing") return { id: s.id, run: false, text: "Skipped: already preparing", tone: "muted", also };
       if (st === "waiting") return { id: s.id, run: false, text: "Skipped: already waiting", tone: "muted", also };
+      // Same order as the group prepare route and savedCrawlDecision: an unreadable summary (crawl_unreadable), then
+      // held pages (crawl_saved), whatever the last prepare did.
+      if (s.savedCrawl?.status === "unreadable") return { id: s.id, run: false, text: "Skipped: saved pages cannot be read, see its page", tone: "bad", also };
+      if (st === "paused") return { id: s.id, run: false, text: "Skipped: has saved pages, continue or start over on its page", tone: "muted", also };
       if (st === "failed") return { id: s.id, run: true, text: "Will prepare · failed last time", tone: "bad", also };
       if (st === "stale") return { id: s.id, run: true, text: "Will prepare · last update stopped", tone: "warn", also };
-      // The server refuses a plain prepare while saved pages are held (crawl_saved) or unreadable (crawl_unreadable).
-      if (st === "paused") return { id: s.id, run: false, text: "Skipped: has saved pages, continue or start over on its page", tone: "muted", also };
-      if (s.savedCrawl?.status === "unreadable") return { id: s.id, run: false, text: "Skipped: saved pages cannot be read, see its page", tone: "bad", also };
       return { id: s.id, run: true, text: "Will prepare", tone: "plain", also };
     });
 }

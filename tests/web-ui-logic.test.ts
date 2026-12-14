@@ -143,6 +143,21 @@ describe("groups", () => {
     expect(groupPlan([broken], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: saved pages cannot be read, see its page"]]);
   });
 
+  test("a failed or stopped member with an unreadable saved crawl is skipped, as the server refuses it before looking at its state", () => {
+    for (const state of ["failed", "stale"] as const) {
+      const broken = source("docs", ["web"], { state, savedCrawl: { status: "unreadable" } });
+      for (const failedOnly of [false, true]) {
+        expect(groupPlan([broken], "web", failedOnly).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: saved pages cannot be read, see its page"]]);
+      }
+    }
+    // Control: a failed member without a saved crawl still prepares.
+    const failed = source("docs", ["web"], { state: "failed", savedCrawl: null });
+    expect(groupPlan([failed], "web", true).map((p) => [p.run, p.text])).toEqual([[true, "Will prepare · failed last time"]]);
+    // Waiting and preparing still win, as the server skips or refuses those before reading the saved crawl.
+    expect(groupPlan([source("docs", ["web"], { state: "failed", savedCrawl: { status: "unreadable" } })], "web", true, new Set(["docs"])).map((p) => p.text)).toEqual(["Skipped: already waiting"]);
+    expect(groupPlan([source("docs", ["web"], { state: "preparing", savedCrawl: { status: "unreadable" } })], "web", false).map((p) => p.text)).toEqual(["Skipped: already preparing"]);
+  });
+
   test("Retry failed counts failed and stopped members, the set groupPlan and the server retry", () => {
     const members = [source("a", ["g"], { state: "failed" }), source("b", ["g"], { state: "stale" }), source("c", ["g"]), source("d", ["other"], { state: "failed" })];
     expect(retryable(members, "g").map((s) => s.id)).toEqual(["a", "b"]);
