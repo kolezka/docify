@@ -173,7 +173,7 @@
         <DropdownMenu.Item onSelect={() => act(`Removed ${s.id} from the queue`, async () => { await dequeueSource(s.id); await queue.refresh(); })}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Remove from Queue</DropdownMenu.Item>
       {:else}
         <DropdownMenu.Item onSelect={() => act(`Preparing ${s.id}`, () => prepareSource(s))}
-          ><RefreshCw size={16} strokeWidth={1.75} class="text-muted-foreground" />{s.status === "paused" ? "Continue" : primaryActionLabel(s)}</DropdownMenu.Item
+          ><RefreshCw size={16} strokeWidth={1.75} class="text-muted-foreground" />{primaryActionLabel(s)}</DropdownMenu.Item
         >
         <DropdownMenu.Item disabled={!s.graphRetry} onSelect={() => act(`Retrying the graph of ${s.id}`, () => prepareSource(s, { graphOnly: true }))}
           ><Network size={16} strokeWidth={1.75} class="text-muted-foreground" />Retry Graph Only</DropdownMenu.Item

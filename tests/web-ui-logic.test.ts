@@ -166,10 +166,10 @@ describe("groups", () => {
   });
 
   test("group outcomes are read from the server's shape; an unknown shape is null, not empty", () => {
-    const parsed = parseGroupOutcome({ group: "kotlin", sources: [{ id: "a", outcome: "queued", position: 1 }, { id: "b", outcome: "refused", code: "crawl_saved", error: "b has saved pages" }] });
+    const parsed = parseGroupOutcome({ group: "kotlin", sources: [{ id: "a", outcome: "queued", position: 1 }, { id: "b", outcome: "refused", code: "busy", error: "b already has a running operation" }] });
     expect(parsed).toEqual([
       { id: "a", outcome: "queued", position: 1 },
-      { id: "b", outcome: "refused", message: "b has saved pages" },
+      { id: "b", outcome: "refused", message: "b already has a running operation" },
     ]);
     expect(parsed!.map(outcomeText)).toEqual(["Queued · runs first", "Refused"]);
     expect(outcomeText({ id: "c", outcome: "queued", position: 3 })).toBe("Queued · 3 in line");
@@ -290,4 +290,33 @@ describe("documents tab", () => {
     ]);
     expect(foldersOf(docs, "B.MD").map((f) => [f.name, f.files.map((x) => x.name)])).toEqual([["guide", ["b.md"]]]);
   });
+});
+
+// The sidebar's prepare item sends resume:true whenever pages are saved (prepareSource), held or not,
+// so its label must say Continue; "Retry" on a failed crawl that left pages promised a fresh start.
+test("the primary action says Continue whenever a saved crawl will be continued", async () => {
+  const { primaryActionLabel } = await import("../src/web/lib/source-row.ts");
+  const saved = (held: boolean) => ({ status: "ok" as const, held, pages: 12, startedAt: "2026-12-14T17:09:29.732Z" });
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: saved(false) })).toBe("Continue");
+  expect(primaryActionLabel({ kind: "url", state: "stale", savedCrawl: saved(false) })).toBe("Continue");
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: saved(true) })).toBe("Continue");
+  // Without saved pages, or with unreadable ones, the label is the plain prepare it sends.
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: null })).toBe("Retry");
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: { status: "unreadable" } })).toBe("Retry");
+  expect(primaryActionLabel({ kind: "url", state: "ready", savedCrawl: null })).toBe("Update");
+});
+
+// The server's crawl_saved text is written for the CLI (prepare --resume, prepare --restart). The group
+// dialog shows each refusal under the source, so it must name the page's buttons instead.
+test("a crawl_saved refusal in the group dialog names the page's actions, not CLI flags", async () => {
+  const { parseGroupOutcome } = await import("../src/web/lib/groups.ts");
+  const error = "alpha@unknown has 13 saved pages from a crawl started 2026-12-14T17:09:29.732Z; continue it (prepare --resume) or start over (prepare --restart)";
+  const [row] = parseGroupOutcome({ group: "batch", sources: [{ id: "alpha@unknown", outcome: "refused", code: "crawl_saved", error }] })!;
+  expect(row!.message).not.toContain("--");
+  expect(row!.message).toContain("Continue");
+  expect(row!.message).toContain("Start Over");
+  expect(row!.message).toContain("Discard");
+  // Other refusals keep the server's words.
+  const [busy] = parseGroupOutcome({ group: "batch", sources: [{ id: "b", outcome: "refused", code: "busy", error: "b already has a running operation" }] })!;
+  expect(busy!.message).toBe("b already has a running operation");
 });

@@ -83,8 +83,10 @@ export function failedIn(phase: string | null | undefined): string {
   return word ? `Failed in ${word}` : "Failed";
 }
 
-// The label of the main preparation action for a source in this state.
-export function primaryActionLabel(s: Pick<SourceInfo, "state" | "kind">): string {
+// The label of the main preparation action for a source in this state. Saved pages, held or not, are
+// continued (prepareSource sends resume), so the label says Continue for them.
+export function primaryActionLabel(s: Pick<SourceInfo, "state" | "kind" | "savedCrawl">): string {
   if (s.kind === "git") return "Pull";
+  if (s.savedCrawl?.status === "ok") return "Continue";
   return s.state === "ready" ? "Update" : s.state === "failed" ? "Retry" : s.state === "stale" ? "Prepare Again" : "Prepare";
 }
