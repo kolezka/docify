@@ -12,13 +12,18 @@ export interface QueueView {
 class QueueStore {
   view = $state<QueueView | null>(null);
   supported = $state(true);
+  // Polls and manual reads overlap; only the newest request may publish, whether it answers or fails.
+  #latest = 0;
 
   refresh = async (): Promise<void> => {
     if (!canReadQueue(session.admin, this.supported)) return;
+    const mine = ++this.#latest;
     try {
       const v = await api<QueueView>("/api/queue");
+      if (mine !== this.#latest) return;
       this.view = Array.isArray(v?.queued) ? v : null;
     } catch (err) {
+      if (mine !== this.#latest) return;
       // A missing or refused route reads as "no queue here"; anything else keeps the last view.
       if (queueUnavailable((err as { code?: string }).code)) {
         this.supported = false;
