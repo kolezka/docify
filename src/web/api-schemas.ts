@@ -308,7 +308,12 @@ export const LogsQuery = z.object({
   tail: z.literal("1").optional().openapi({ description: "Return the newest page" }),
   limit: queryInt(1, 1000, "At most this many entries, default 1000"),
   source: z.string().min(1).max(200).optional().openapi({ description: "Only entries of this source id, or `agent` for MCP tool calls" }),
-  level: z.enum(["info", "warn", "error"]).optional().openapi({ description: "Only entries at this level" }),
+  level: z
+    .string()
+    .transform((v) => [...new Set(v.split(","))])
+    .pipe(z.array(z.enum(["info", "warn", "error"])).min(1))
+    .optional()
+    .openapi({ type: "string", description: "Only entries at these levels, comma separated, e.g. `warn,error`" }),
   q: z.string().min(1).max(200).optional().openapi({ description: "Only entries whose text or source contains this, ignoring case" }),
   kind: z.enum(["agent", "other"]).optional().openapi({ description: "`agent` for MCP tool calls only, `other` for everything else" }),
 }).refine(q => [q.after, q.before, q.tail].filter(v => v !== undefined).length <= 1, "Choose only one of after, before or tail");

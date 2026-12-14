@@ -203,6 +203,15 @@ test("over HTTP the token's client is recorded and the Logs API returns the fiel
   expect((await response.json()).text).toBe(textOf(r));
   // Filters: level, substring over text and source, and kind.
   expect((await (await get("/api/logs?kind=agent&level=error")).json()).lines).toEqual([]);
+  // A comma list is level IN (...): the Warnings segment asks for warn and error together.
+  d.logs.append("fixture", "a warning", "system", "warn");
+  d.logs.append("fixture", "an error", "system", "error");
+  d.logs.append("fixture", "just info", "system", "info");
+  const levels = async (q: string) => (await (await get(`/api/logs?source=fixture${q}`)).json()).lines.map((l: any) => l.text);
+  expect(await levels("&level=warn,error")).toEqual(["a warning", "an error"]);
+  expect(await levels("&level=warn")).toEqual(["a warning"]);
+  expect(await levels("")).toEqual(["a warning", "an error", "just info"]);
+  for (const bad of ["warn,nope", "warn,", ","]) expect((await get(`/api/logs?level=${bad}`)).status).toBe(400);
   expect((await (await get("/api/logs?q=WALRUS%20TUSKS")).json()).lines.map((l: any) => l.tool)).toEqual(["docs_search"]);
   const otherSeq = (await (await get("/api/logs?kind=other")).json()).lines[0].seq;
   expect((await get(`/api/logs/${otherSeq}/response`)).status).toBe(404);

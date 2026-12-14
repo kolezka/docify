@@ -54,7 +54,7 @@ export function redactLog(text: string, config: DocifyConfig): string {
     .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@");
 }
 
-export interface LogFilter { source?: string; level?: LogLevel; q?: string; kind?: "agent" | "other" }
+export interface LogFilter { source?: string; level?: LogLevel | LogLevel[]; q?: string; kind?: "agent" | "other" }
 interface StoredRow { seq: number; ts: string; source: string; stream: LogStream; level: LogLevel; text: string; kind?: string | null; detail?: string | null; has_response?: number }
 interface AgentDetail { tool: string; status: string; tokens: number; client: string | null; truncated: boolean }
 
@@ -157,7 +157,11 @@ export class LogStore {
         const where: string[] = [];
         const args: (string | number)[] = [];
         if (filter.source !== undefined) { where.push("source = ?"); args.push(filter.source); }
-        if (filter.level !== undefined) { where.push("level = ?"); args.push(filter.level); }
+        if (filter.level !== undefined) {
+          const levels = [filter.level].flat();
+          where.push(`level IN (${levels.map(() => "?").join(", ")})`);
+          args.push(...levels);
+        }
         if (filter.q !== undefined) { where.push("(instr(lower(text), lower(?)) > 0 OR instr(lower(source), lower(?)) > 0)"); args.push(filter.q, filter.q); }
         if (filter.kind === "agent") where.push(agent ? "kind = 'agent'" : "0");
         else if (filter.kind === "other" && agent) where.push("kind IS NULL");
