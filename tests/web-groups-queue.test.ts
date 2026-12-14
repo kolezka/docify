@@ -232,3 +232,53 @@ test("documents refuse unreadable generation stats instead of guessing graph mem
     expect([bad, r.status, r.data.code]).toEqual([bad, 500, "generation_unreadable"]);
   }
 });
+
+// Review 2 of PR 108: the pump checks the registration in the parent, but the worker takes the
+// lease later. A swap in between must not prepare the new registration.
+test("a source registered again after the queue checked it is refused when the worker takes the lease", async () => {
+  const d = store();
+  const original = writeDocs(tempDir("docify-src-"), { "document.md": "# Original\n\nThe queued registration." });
+  const replacement = writeDocs(tempDir("docify-src-"), { "document.md": "# Replacement\n\nThis source was not queued." });
+  const source = (locator: string) => ({ id: "swap@1", library: "swap", version: "1", kind: "local" as const, locator, groups: ["swap"] });
+  d.addSource(source(original));
+  const { call } = app(d);
+  const settled = async () => {
+    for (let i = 0; i < 500 && (await call("/api/queue")).data.running; i++) await Bun.sleep(20);
+  };
+  // Positive control: the same queue prepares an unchanged registration.
+  expect((await call("/api/groups/swap/prepare", "POST", { graph: false })).status).toBe(202);
+  await settled();
+  expect(d.requireSource("swap@1").active_generation).toBeGreaterThan(0);
+
+  const preflight = d.assertPreparable.bind(d);
+  let swapped = false;
+  let calls = 0;
+  // The first call is the route's at enqueue; the second is startPrepare's, after the pump's
+  // registration check and before the worker exists.
+  d.assertPreparable = (id, opts) => {
+    preflight(id, opts);
+    if (++calls !== 2) return;
+    d.removeSource(id);
+    d.addSource(source(replacement));
+    swapped = true;
+  };
+  expect((await call("/api/groups/swap/prepare", "POST", { graph: false })).status).toBe(202);
+  await settled();
+  expect(swapped).toBe(true);
+  expect(d.requireSource("swap@1").locator).toBe(replacement);
+  expect(d.requireSource("swap@1").active_generation).toBeNull();
+  const warnings = d.logs.read(0, 1000, undefined, { source: "swap@1", level: "warn" }).lines.map((l) => l.text);
+  expect(warnings).toEqual([expect.stringContaining("was removed and registered again")]);
+}, 30000);
+
+test("prepare with an expected registration refuses another one, and without one prepares as before", async () => {
+  const d = store();
+  const dir = writeDocs(tempDir("docify-src-"), { "a.md": "# A\n\nText." });
+  d.addSource({ library: "reg", version: "1", kind: "local", locator: dir });
+  const stale = JSON.stringify(["2000-01-01T00:00:00.000Z", "local", dir]);
+  await expect(d.prepare("reg@1", { graph: false, registration: stale } as any)).rejects.toMatchObject({ code: "registration_changed" });
+  expect(d.requireSource("reg@1").active_generation).toBeNull();
+  expect(d.requireSource("reg@1").lock_pid).toBeNull();
+  await d.prepare("reg@1", { graph: false });
+  expect(d.requireSource("reg@1").active_generation).toBeGreaterThan(0);
+}, 30000);

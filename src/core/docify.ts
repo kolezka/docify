@@ -182,6 +182,14 @@ export interface PrepareOptions {
   resume?: boolean;
   // Delete the saved crawl of a URL source and crawl from the start.
   restart?: boolean;
+  // sourceRegistration() of the row the caller decided to prepare. Checked when the lease is
+  // taken, so a source removed and registered again meanwhile is refused. Unset: no check.
+  registration?: string;
+}
+
+// Identifies one registration of a source id: removed and added again is another source.
+export function sourceRegistration(row: SourceRow): string {
+  return JSON.stringify([row.created_at, row.kind, row.locator]);
 }
 
 export interface SavedCrawlInfo { held: boolean; pages: number; startedAt: string }
@@ -717,10 +725,13 @@ export class Docify {
 
   // ---- preparation ---------------------------------------------------------
 
-  private acquireLock(sourceId: string) {
+  private acquireLock(sourceId: string, registration?: string) {
     const ok = this.db
       .transaction(() => {
         const s = this.requireSource(sourceId);
+        if (registration !== undefined && sourceRegistration(s) !== registration) {
+          throw new DocifyError("registration_changed", `${sourceId} was removed and registered again`);
+        }
         if (s.lock_pid && leaseAlive(s.lock_pid, s.lock_at)) return false;
         this.db.run("UPDATE sources SET lock_pid = ?, lock_at = ? WHERE id = ?", [process.pid, nowIso(), sourceId]);
         return true;
@@ -923,7 +934,7 @@ export class Docify {
 
   async prepare(sourceId: string, opts: PrepareOptions = {}): Promise<PrepareResult> {
     this.recoverInterrupted();
-    this.acquireLock(sourceId);
+    this.acquireLock(sourceId, opts.registration);
     const source = this.requireSource(sourceId);
     let saved: SavedCrawlSummary | null;
     try {
