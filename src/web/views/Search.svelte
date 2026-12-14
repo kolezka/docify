@@ -139,7 +139,7 @@
 
   const title = (hit: SearchHit) => hit.citation.headingPath.at(-1) ?? hit.citation.document;
   const parents = (hit: SearchHit) => hit.citation.headingPath.slice(0, -1);
-  const lines = (hit: SearchHit) => `lines ${hit.citation.lines[0]}–${hit.citation.lines[1]}`;
+  const lines = (hit: SearchHit) => `lines ${hit.citation.lines[0]}-${hit.citation.lines[1]}`;
   // Warnings that name an older generation in use go first in the inspector; the rest follow.
   const nonce = $derived(result ? (/<<<doc ([0-9a-f]+)/.exec(result.text)?.[1] ?? null) : null);
 </script>
@@ -231,7 +231,7 @@
             {@render optionFields("pop")}
           </Popover.Content>
         </Popover.Root>
-        <button type="submit" class={buttonVariants({ variant: "default", size: "lg" })} disabled={searching}>{searching ? "Searching…" : "Search"}</button>
+        <button type="submit" class={buttonVariants({ variant: "default", class: "h-9" })} disabled={searching}>{searching ? "Searching…" : "Search"}</button>
       </form>
     {/snippet}
   </ViewToolbar>
