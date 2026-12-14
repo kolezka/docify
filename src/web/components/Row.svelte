@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { cn, row } from "../lib/ui.ts";
+  import { cn } from "../lib/ui.ts";
 
-  // Label leading, value or control trailing. `for` links the label to a control in the trailing slot.
+  // Label leading, value or control trailing; a hairline above every row but the first.
   let {
     label,
     sub,
@@ -13,12 +13,12 @@
   }: { label?: string; sub?: string; for?: string; class?: string; children?: Snippet; leading?: Snippet } = $props();
 </script>
 
-<div class={cn(row(), className)}>
+<div class={cn("flex min-h-12 items-center gap-4 border-t border-border px-4 py-3 first:border-t-0", className)}>
   {#if leading}{@render leading()}{/if}
   {#if label !== undefined}
     <div class="min-w-0 flex-1">
-      {#if htmlFor}<label for={htmlFor} class="block text-[13px] text-label">{label}</label>{:else}<div class="text-[13px] text-label">{label}</div>{/if}
-      {#if sub}<div class="mt-px text-[11px] leading-[14px] text-label2">{sub}</div>{/if}
+      {#if htmlFor}<label for={htmlFor} class="block text-[14px]">{label}</label>{:else}<div class="text-[14px]">{label}</div>{/if}
+      {#if sub}<p class="text-[12px] leading-4 text-muted-foreground">{sub}</p>{/if}
     </div>
   {/if}
   {@render children?.()}

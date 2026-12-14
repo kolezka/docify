@@ -62,6 +62,52 @@ test("the page and every asset it references are served, with a restrictive poli
   expect((await fetch(`${base}/nope.js`)).status).toBe(404);
 });
 
+const PAGE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+test("Geist and Geist Mono are served from this origin under the unchanged page policy", async () => {
+  const { base } = await setup();
+  expect((await fetch(`${base}/`)).headers.get("content-security-policy")).toBe(PAGE_CSP);
+  const css = await (await fetch(base + [...(await (await fetch(`${base}/`)).text()).matchAll(/href="(\/[^"]+\.css)"/g)][0]![1]!)).text();
+  for (const name of ["geist", "geist-mono"]) {
+    // No token: the sign-in screen needs them before anyone has one.
+    const res = await fetch(`${base}/fonts/${name}.woff2`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("font/woff2");
+    expect(res.headers.get("cache-control")).toContain("max-age=31536000");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes.length).toBeGreaterThan(10_000);
+    expect(new TextDecoder().decode(bytes.slice(0, 4))).toBe("wOF2");
+    expect(css).toContain(`url(/fonts/${name}.woff2)`);
+  }
+  const license = await fetch(`${base}/fonts/LICENSE.txt`);
+  expect(license.status).toBe(200);
+  expect(await license.text()).toContain("SIL Open Font License");
+});
+
+test("only the listed font files are served", async () => {
+  const { base } = await setup();
+  for (const path of ["/fonts/Geist-Regular.woff2", "/fonts/", "/fonts/..%2Fpackage.json", "/fonts/%2e%2e/%2e%2e/package.json", "/fonts/../../package.json", "/fonts/geist.woff2/x"]) {
+    const res = await fetch(base + path);
+    expect([path, res.status]).toEqual([path, 404]);
+  }
+  const raw = await new Promise<string>((resolve, reject) => {
+    // fetch normalizes dot segments; a raw request sends them as written.
+    const { port } = new URL(base);
+    Bun.connect({
+      hostname: "127.0.0.1",
+      port: Number(port),
+      socket: {
+        open: (s) => void s.write("GET /fonts/../../package.json HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        data: (_s, chunk) => resolve(new TextDecoder().decode(chunk)),
+        error: (_s, err) => reject(err),
+      },
+    }).catch(reject);
+  });
+  expect(raw).toStartWith("HTTP/1.1 404");
+  expect(raw).not.toContain('"name"');
+});
+
 // Bun reads bunfig.toml and Tailwind scans from the current directory; `docify serve` runs anywhere.
 test("the UI bundle compiles Svelte and includes component classes when built from another directory", async () => {
   const script = `
@@ -69,7 +115,8 @@ test("the UI bundle compiles Svelte and includes component classes when built fr
     const assets = await uiAssets();
     const pick = (ext) => [...assets].find(([p]) => p.endsWith(ext))[1].body.text();
     const [css, js] = await Promise.all([pick(".css"), pick(".js")]);
-    console.log(JSON.stringify({ tokens: css.includes(".bg-window") && css.includes("--hig-window"), component: css.includes(".bg-seg-on"), source: js.includes("Update Without Graph"), logs: js.includes("Filter lines") && js.includes("No warnings or errors") }));
+    // .bg-sidebar comes from the theme tokens in app.css, .twin-selected only from the sidebar component.
+    console.log(JSON.stringify({ tokens: css.includes(".bg-sidebar") && css.includes("--sidebar"), component: css.includes(".twin-selected") && css.includes(".bg-graph-canvas"), source: js.includes("Update Without Graph"), logs: js.includes("Filter lines") && js.includes("No warnings or errors") }));
   `;
   const proc = Bun.spawn(["bun", "-e", script], { cwd: tempDir("docify-cwd-"), stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = [await new Response(proc.stdout).text(), await new Response(proc.stderr).text(), await proc.exited];

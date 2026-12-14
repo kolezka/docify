@@ -25,7 +25,7 @@ test("missing log history is an empty authenticated response without creating st
   const { home, get } = await setup();
   const response = await get();
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ lines: [], cursor: 0, capped: false });
+  expect(await response.json()).toEqual({ lines: [], cursor: 0, capped: false, latest: 0 });
   expect(existsSync(join(home, "logs.sqlite"))).toBe(false);
   expect((await get("", false)).status).toBe(401);
 });
@@ -44,7 +44,7 @@ test("source activity and failed preparation are timestamped, ordered and pagina
   expect(lines.every((line: any) => Number.isFinite(Date.parse(line.ts)) && line.source === "otter@unknown")).toBe(true);
   expect(lines.some((line: any) => line.text.includes("collect"))).toBe(true);
   expect(lines.some((line: any) => line.level === "error" && line.text.includes("fixture-provider-failure"))).toBe(true);
-  expect(await (await get(`?after=${second.cursor}`)).json()).toEqual({ lines: [], cursor: second.cursor, capped: false });
+  expect(await (await get(`?after=${second.cursor}`)).json()).toEqual({ lines: [], cursor: second.cursor, capped: false, latest: second.cursor });
 });
 
 test("the tail and older pages are bounded and stable while new logs arrive", async () => {
@@ -157,4 +157,56 @@ test("logs record activation, unchanged snapshots and cancellation through prepa
   expect(lines.some((line: any) => line.text.includes("activated"))).toBe(true);
   expect(lines.some((line: any) => line.text.includes("Unchanged"))).toBe(true);
   expect(lines.some((line: any) => line.level === "warn" && line.text.includes("cancelled"))).toBe(true);
+});
+
+test("a log sequence number beyond the safe integers is invalid input, not a server error", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "one line");
+  for (const seq of ["9999999999999999", "9007199254740993"]) {
+    const r = await get(`/${seq}/response`);
+    expect([r.status, (await r.json()).code]).toEqual([400, "invalid_input"]);
+  }
+  // A real sequence number of a plain line still reads as "no response".
+  expect((await get("/1/response")).status).toBe(404);
+});
+
+test("the text filter ignores case beyond ASCII, as the web UI filter does", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "École fixture line");
+  d.logs.append("Straße", "source with a non-ASCII name");
+  d.logs.append("other", "unrelated");
+  const texts = async (q: string) => ((await (await get(`?q=${encodeURIComponent(q)}`)).json()).lines as { text: string }[]).map((l) => l.text);
+  expect(await texts("école")).toEqual(["École fixture line"]);
+  expect(await texts("ÉCOLE")).toEqual(["École fixture line"]);
+  expect(await texts("STRASSE")).toEqual([]); // lower case, not full case folding, like the client
+  expect(await texts("straße")).toEqual(["source with a non-ASCII name"]);
+  expect(await texts("FIXTURE")).toEqual(["École fixture line"]);
+  // Paging backwards keeps the same rule for hasOlder.
+  const older = await (await get(`?before=4&limit=1&q=${encodeURIComponent("É")}`)).json();
+  expect([older.lines.map((l: { text: string }) => l.text), older.hasOlder]).toEqual([["École fixture line"], false]);
+});
+
+test("a filtered page reports latest, the newest seq of the whole buffer, apart from its cursor", async () => {
+  const { d, get } = await setup();
+  d.logs.append("fixture", "rare match");
+  for (let i = 0; i < 40; i++) d.logs.append("ordinary", `event ${i}`);
+  const page = async (query: string) => (await get(query)).json();
+  // The tail of a filter whose only match is old: the cursor is that match, latest is the true max.
+  const tail = await page("?tail=1&q=rare");
+  expect([tail.lines.length, tail.cursor, tail.latest]).toEqual([1, 1, 41]);
+  // No match at all, forward and backward: latest is still the max.
+  expect((await page("?q=absent")).latest).toBe(41);
+  expect((await page("?tail=1&q=absent")).latest).toBe(41);
+  expect((await page("?after=41")).latest).toBe(41);
+});
+
+test("an existing but empty logs table reports latest 0", async () => {
+  const { home, get } = await setup();
+  const db = new Database(join(home, "logs.sqlite"), { create: true });
+  db.run("CREATE TABLE logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, source TEXT NOT NULL, stream TEXT NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL, kind TEXT, detail TEXT, response TEXT)");
+  db.close();
+  for (const query of ["", "?q=anything", "?tail=1&q=anything"]) {
+    const r = await get(query);
+    expect([query, r.status, (await r.json()).latest]).toEqual([query, 200, 0]);
+  }
 });

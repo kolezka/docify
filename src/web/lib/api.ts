@@ -3,6 +3,7 @@ export type { GraphView, GraphViewNode } from "../../core/graph-view.ts";
 export type { ConfigDescription, EditableConfig, EnvEntry, PathSetting } from "../../core/config.ts";
 export type { ImportResult } from "../../core/backup.ts";
 import type { ImportResult } from "../../core/backup.ts";
+import { refusalText } from "./saved-crawl.ts";
 
 export interface PinsView {
   project: string;
@@ -102,6 +103,6 @@ export async function uploadBackup(file: File, opts: { force: boolean; keepConfi
 }
 
 export function errorText(err: unknown): string {
-  if (err instanceof ApiError) return `${err.code}: ${err.message}`;
+  if (err instanceof ApiError) return err.code === "crawl_saved" ? refusalText(err.code, err.message) : `${err.code}: ${err.message}`;
   return err instanceof Error ? err.message : String(err);
 }

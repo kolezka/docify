@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Docify, DocifyError } from "../core/docify.ts";
 import { refreshDueSources } from "../core/refresh.ts";
 import { uiAssets } from "./bundle.ts";
+import { FONT_FILES } from "./fonts.ts";
 import { liveServer } from "./live-server.ts";
 import { LOOPBACK_HOSTS, hostAllowed, hostGuard, originAllowed, parseAllowedHosts, splitList } from "../http/host.ts";
 import { bearerAuth, parseBearerClients, type BearerClient } from "../http/auth.ts";
@@ -258,6 +259,7 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
             if (!holder) return undefined;
             return {
               onSearch: (entry) => remember(holder.user, { via: "mcp", keyName: holder.key.name, ...entry }),
+              client: `${holder.user.login} (key ${holder.key.name})`,
               // The same rule as on the page: a member sees no server paths and no prepare errors.
               sources: holder.user.role === "member" ? memberView : undefined,
               scope: holder.user.role === "member" ? memberScope : undefined,
@@ -372,6 +374,9 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
       "/api/docs/init.js": { GET: docs(() => DOCS_INIT, "text/javascript; charset=utf-8") },
       "/api/docs/swagger-ui.css": { GET: docs(() => swaggerFile("swagger-ui.css"), "text/css; charset=utf-8") },
       "/api/docs/swagger-ui-bundle.js": { GET: docs(() => swaggerFile("swagger-ui-bundle.js"), "text/javascript; charset=utf-8") },
+      // Public like the bundle, so the sign-in screen has them. The URLs carry no hash: a new font file needs a new name.
+      ...Object.fromEntries(Object.entries(FONT_FILES).map(([route, { file, type }]) =>
+        [route, { GET: docs(() => Bun.file(file), type, { "cache-control": "public, max-age=31536000, immutable" }) }])),
     },
     fetch: async (req, srv) => {
       const url = new URL(req.url);

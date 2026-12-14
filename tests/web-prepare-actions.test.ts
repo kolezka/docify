@@ -60,11 +60,11 @@ test("discard deletes the saved crawl with a JSON body", () => {
 test("the toolbar and menu carry the six crawl labels on their own controls", () => {
   expect(source).toContain("onclick={pause}><Pause size={14} />Pause</button>");
   expect(source).toMatch(/onclick=\{\(\) => \(cancelNeedsConfirm\(s\) \? \(confirmCancel = true\) : cancel\(\)\)\}><X size=\{14\} \/>Cancel<\/button>/);
-  expect(source).toContain('class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => continueCrawl(true)}>Continue</button>');
+  expect(source).toContain('class={capsuleButton()} disabled={busy} onclick={() => continueCrawl(true)}><Play size={16} strokeWidth={1.75} />Continue</button>');
   expect(source).toMatch(/role="menuitem"[^>]*onclick=\{\(\) => continueCrawl\(false\)\}>Continue Without Graph<\/button/);
   expect(source).toMatch(/role="menuitem"[^>]*onclick=\{\(\) => openConfirm\("startOver"\)\}>Start Over<\/button/);
   expect(source).toMatch(/role="menuitem"[^>]*onclick=\{\(\) => openConfirm\("discard"\)\}>Discard Saved Pages<\/button/);
-  expect(source).toContain('class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => openConfirm("startOver")}>Start Over</button>');
+  expect(source).toContain('class={capsuleButton()} disabled={busy} onclick={() => openConfirm("startOver")}><RotateCcw size={16} strokeWidth={1.75} />Start Over</button>');
 });
 
 test("each destructive crawl action is confirmed before it runs", () => {

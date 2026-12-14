@@ -4,6 +4,7 @@ import { Docify, DocifyError } from "../core/docify.ts";
 import { MAX_QUERIES, discoverSources, open, outline, read, renderSources, scope, search, searchMany, sources, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { grep, type GrepInput, type GrepResult } from "../core/grep.ts";
 import { VERSION } from "../version.ts";
+import { countTokens } from "../core/tokens.ts";
 
 const pkg = { name: "docify", version: VERSION };
 
@@ -16,7 +17,10 @@ export interface McpHooks {
   // Applied to the source list before it is rendered, to leave out what this caller may not see.
   sources?: (list: SourceInfo[]) => SourceInfo[];
   scope?: (result: ScopeResult) => ScopeResult;
+  // Who sent the call, for the agent request log when the transport does not name the MCP client.
+  client?: string;
 }
+
 
 // One line for "what was searched": the sources named, else the library and version.
 export function scopeText(filter: { sources?: string[]; groups?: string[]; library?: string; version?: string }): string | null {
@@ -39,6 +43,57 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
     content: [{ type: "text" as const, text: err instanceof DocifyError ? `error (${err.code}): ${err.message}` : `error: ${String(err)}` }],
   });
 
+  // With logAgentRequests on, a call is logged after the response is handed back, so counting
+  // tokens and the write never delay the answer, and a failed write is swallowed by LogStore.
+  // The flag is read per call, so turning it off elsewhere takes effect here without a restart.
+  // LogStore redacts the summary before it clips it.
+  type Result = { isError?: boolean; content: { type: "text"; text: string }[] };
+  const logCall = (tool: string, summarize: () => string, status: string, result: Result) => {
+    if (!docify.logAgentRequestsNow()) return;
+    const text = result.content[0]!.text;
+    const client = server.server.getClientVersion()?.name ?? hooks.client ?? null;
+    setTimeout(() => {
+      // Off the request: an exception here would be uncaught and could stop the server.
+      try {
+        let summary = "";
+        try { summary = summarize(); } catch {}
+        docify.logs.appendAgent({ tool, summary, status, tokens: countTokens(text), client, response: text, error: !!result.isError });
+      } catch {}
+    }, 0);
+  };
+
+  // The SDK checks arguments against the input schema before a tool runs and answers a failure
+  // itself, so a refused call is logged here; that answer is the same text the client gets.
+  const sdk = server as unknown as { validateToolInput: (tool: unknown, args: unknown, name: string) => Promise<unknown> };
+  const validate = sdk.validateToolInput.bind(server);
+  sdk.validateToolInput = async (tool, args, name) => {
+    try {
+      return await validate(tool, args, name);
+    } catch (err) {
+      logCall(name, () => "invalid arguments", "invalid_input", { isError: true, content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }] });
+      throw err;
+    }
+  };
+
+  // Every tool goes through here.
+  type Outcome = { text: string; status: string };
+  const answer = <A>(tool: string, summarize: (args: A) => string, run: (args: A) => Outcome | Promise<Outcome>, onError: (err: unknown) => unknown = (err) => err) =>
+    async (args: A) => {
+      let result: Result;
+      let status: string;
+      try {
+        const out = await run(args);
+        result = { content: [{ type: "text", text: out.text }] };
+        status = out.status;
+      } catch (raw) {
+        const err = onError(raw);
+        result = fail(err);
+        status = err instanceof DocifyError ? err.code : "error";
+      }
+      logCall(tool, () => summarize(args), status, result);
+      return result;
+    };
+
   server.registerTool(
     "docs_search",
     {
@@ -58,8 +113,7 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
+    answer("docs_search", (args) => `${args.query ?? (args.queries ?? []).join(" | ")}${scopeText(args) ? ` in ${scopeText(args)}` : ""}`, async (args) => {
         if ((args.query === undefined) === (args.queries === undefined)) throw new DocifyError("invalid_input", "give exactly one of query or queries");
         if (args.queries) {
           const many = await searchMany(docify, {
@@ -74,7 +128,7 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
             project,
           });
           for (const q of many.queries) hooks.onSearch?.({ query: q.query, scope: scopeText(args), status: q.status, hits: q.hits.length });
-          return { content: [{ type: "text", text: many.text }] };
+          return { text: many.text, status: [...new Set(many.queries.map((q) => q.status))].join(",") };
         }
         const r = await search(docify, {
           query: args.query!,
@@ -88,11 +142,8 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
           project,
         });
         hooks.onSearch?.({ query: r.query, scope: scopeText(args), status: r.status, hits: r.hits.length });
-        return { content: [{ type: "text", text: r.text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+        return { text: r.text, status: r.status };
+    }),
   );
 
   server.registerTool(
@@ -111,17 +162,13 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (a) => {
-      try {
+    answer("docs_grep", (a) => `"${a.pattern}"${scopeText(a) ? ` in ${scopeText(a)}` : ""}${a.cursor ? " (continued)" : ""}`, async (a) => {
         const input = { pattern: a.pattern, library: a.library, version: a.version, sources: a.sources, groups: a.groups, project,
           caseSensitive: a.case_sensitive, pathPrefix: a.path_prefix, pathGlobs: a.path_globs, contextLines: a.context_lines,
           maxMatches: a.max_matches, maxTokens: a.max_tokens, cursor: a.cursor };
         const r = hooks.runGrep ? await hooks.runGrep(input) : grep(docify, input);
-        return { content: [{ type: "text", text: r.text }] };
-      } catch (err) {
-        return fail(err instanceof DocifyError ? err : new DocifyError("unavailable", "Prepared snapshot scan failed"));
-      }
-    },
+        return { text: r.text, status: r.status };
+    }, (err) => (err instanceof DocifyError ? err : new DocifyError("unavailable", "Prepared snapshot scan failed"))),
   );
 
   server.registerTool(
@@ -135,13 +182,10 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
-        return { content: [{ type: "text", text: read(docify, args.id, args.max_tokens).text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+    answer("docs_read", (args) => args.id, (args) => {
+        const r = read(docify, args.id, args.max_tokens);
+        return { text: r.text, status: r.status };
+    }),
   );
 
   server.registerTool(
@@ -160,13 +204,10 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
-        return { content: [{ type: "text", text: outline(docify, { source: args.source, path: args.path, pathGlobs: args.path_globs, detail: args.detail, cursor: args.cursor, maxTokens: args.max_tokens }).text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+    answer("docs_outline", (args) => `${args.source}${args.path ? ` ${args.path}` : ""}${args.detail === "paths" ? " (paths)" : ""}`, (args) => {
+        const r = outline(docify, { source: args.source, path: args.path, pathGlobs: args.path_globs, detail: args.detail, cursor: args.cursor, maxTokens: args.max_tokens });
+        return { text: r.text, status: r.status };
+    }),
   );
 
   server.registerTool(
@@ -187,17 +228,13 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
+    answer("docs_open", (args) => `${args.source} ${args.path}${args.heading ? ` # ${args.heading}` : ""}${args.start_line ? ` lines ${args.start_line}-${args.end_line ?? "end"}` : ""}`, (args) => {
         const result = open(docify, {
           source: args.source, path: args.path, heading: args.heading, maxTokens: args.max_tokens,
           startLine: args.start_line, endLine: args.end_line, expectedRevision: args.expected_revision, cursor: args.cursor,
         });
-        return { content: [{ type: "text", text: result.text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+        return { text: result.text, status: result.status };
+    }),
   );
 
   server.registerTool(
@@ -208,19 +245,15 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       inputSchema: { query: z.string().trim().min(1).max(500).optional().describe("Topic or collection to find, e.g. docs for Apple") },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
+    answer("docs_sources", (args) => args.query ?? "", (args) => {
         const list = args.query === undefined
           ? (hooks.sources ? hooks.sources(sources(docify)) : sources(docify))
           : discoverSources(docify, args.query, hooks.sources);
         const text = args.query !== undefined && !list.length
           ? "No matching documentation collections. Call docs_sources without query to list all registered sources. Summaries may not have been generated yet."
           : renderSources(list);
-        return { content: [{ type: "text", text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+        return { text, status: list.length ? "ok" : "no_match" };
+    }),
   );
 
   server.registerTool(
@@ -237,14 +270,11 @@ export function createMcpServer(docify: Docify, project = process.env.DOCIFY_PRO
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (args) => {
-      try {
+    answer("docs_scope", (args) => scopeText(args) ?? "", (args) => {
         const result = scope(docify, { library: args.library, version: args.version, sources: args.sources, groups: args.groups, project });
-        return { content: [{ type: "text", text: (hooks.scope ? hooks.scope(result) : result).text }] };
-      } catch (err) {
-        return fail(err);
-      }
-    },
+        const shown = hooks.scope ? hooks.scope(result) : result;
+        return { text: shown.text, status: shown.status };
+    }),
   );
   return server;
 }
