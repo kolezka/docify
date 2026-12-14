@@ -59,9 +59,10 @@
     <ul class="mt-4 overflow-hidden rounded-xl border border-border">
       {#if outcome}
         {#each outcome as o (o.id)}
-          <li class="flex items-center gap-3 border-t border-border px-3 py-2 first:border-t-0">
+          <li class="flex flex-wrap items-center gap-x-3 border-t border-border px-3 py-2 first:border-t-0">
             <span class="min-w-0 flex-1 truncate font-mono text-[13px]">{o.id}</span>
-            <span class={cn("shrink-0 text-right text-[13px]", o.outcome === "refused" && "text-bad", o.outcome === "skipped" && "text-muted-foreground")}>{outcomeText(o)}{#if o.message}<span class="block text-[12px] text-muted-foreground">{o.message}</span>{/if}</span>
+            <span class={cn("shrink-0 text-right text-[13px]", o.outcome === "refused" && "text-bad", o.outcome === "skipped" && "text-muted-foreground")}>{outcomeText(o)}</span>
+            {#if o.message}<span class="mt-0.5 basis-full text-[12px] text-muted-foreground">{o.message}</span>{/if}
           </li>
         {:else}
           <li class="px-3 py-2 text-[13px] text-muted-foreground">No source was queued.</li>
