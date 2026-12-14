@@ -6,6 +6,15 @@ import type { ChipTone } from "./ui.ts";
 
 type Row = Pick<SourceInfo, "state" | "savedCrawl" | "latest" | "activeGeneration">;
 
+// What a running preparation has done, for the sidebar row and the page. The server's progress text as it
+// is; a crawl reports none while it collects, so the saved crawl summary gives the pages kept so far.
+export function progressLine(s: Pick<SourceInfo, "latest" | "savedCrawl">): string {
+  const phase = s.latest?.phase ?? "";
+  if (s.latest?.progress) return [phase, s.latest.progress].filter(Boolean).join(" ");
+  if (phase === "collect" && s.savedCrawl?.status === "ok") return `collect · ${pagesText(s.savedCrawl.pages)} fetched`;
+  return phase ? `${phase} starting` : "Starting";
+}
+
 // The sidebar's reading of a source. `waiting` comes from the prepare queue (GET /api/queue), not from
 // the source's own state: a queued source is not preparing yet.
 export function rowStatus(s: Row, waiting = false): RowStatus {
@@ -48,11 +57,7 @@ export const STATUS_LABEL: Record<RowStatus, string> = {
 export function rowDetail(s: Row, queued: string | null = null): { text: string; tone: "muted" | "warn" | "bad"; mono: boolean; progress: number | null; busy: boolean } {
   const status = rowStatus(s, queued !== null);
   if (status === "preparing") {
-    const phase = s.latest?.phase ?? "";
-    const progress = fraction(s.latest?.progress);
-    // The server's progress text as it is; "starting" only while there is none yet.
-    const text = s.latest?.progress ? [phase, s.latest.progress].filter(Boolean).join(" ") : phase ? `${phase} starting` : "Starting";
-    return { text, tone: "muted", mono: true, progress, busy: true };
+    return { text: progressLine(s), tone: "muted", mono: true, progress: fraction(s.latest?.progress), busy: true };
   }
   if (status === "paused") {
     const pages = s.savedCrawl?.status === "ok" ? ` · ${pagesText(s.savedCrawl.pages)} saved` : "";

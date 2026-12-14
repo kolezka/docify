@@ -25,7 +25,7 @@
   import { session } from "../lib/session.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
   import { dequeueSource } from "../lib/source-actions.ts";
-  import { rowStatus, STATUS_LABEL, STATUS_TONE } from "../lib/source-row.ts";
+  import { progressLine, rowStatus, STATUS_LABEL, STATUS_TONE } from "../lib/source-row.ts";
   import { button, buttonVariants, capsuleButton, capsuleOutline, cn, footnote, input, isPatternField, menuItem, menuSurface, nf, patternError, patternLines, popup, textArea, type ChipTone, type PatternField } from "../lib/ui.ts";
 
   type Crawl4aiSettings = NonNullable<SourceInfo["crawl4ai"]>;
@@ -125,7 +125,7 @@
   const g = $derived(s?.activeGeneration ?? null);
   const preparing = $derived(s?.state === "preparing");
   const waiting = $derived(!!s && !preparing && !!queue.entry(s.id));
-  const progressText = $derived(preparing ? [s?.latest?.phase, s?.latest?.progress].filter(Boolean).join(" ") : "");
+  const progressText = $derived(preparing && s ? progressLine(s) : "");
   const progress = $derived(fraction(s?.latest?.progress));
   const phaseIndex = $derived(PHASES.indexOf((s?.latest?.phase ?? "") as (typeof PHASES)[number]));
   const failure = $derived(s?.latest?.status === "failed" ? (s.latest.error ?? "failed") : null);
