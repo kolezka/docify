@@ -1,15 +1,8 @@
 import type { LogEntry } from "../../core/logs.ts";
 
-// A log line as the page reads it. Agent request lines carry the optional fields the server adds when
-// it records MCP calls (`logAgentRequests`); older servers send none of them, and then nothing is an agent line.
-export type LogRow = LogEntry & {
-  kind?: string;
-  tool?: string;
-  status?: string;
-  tokens?: number | { used: number; max?: number | null } | string | null;
-  client?: string | null;
-  hasResponse?: boolean;
-};
+// A log line as GET /api/logs returns it. Agent requests (`logAgentRequests` on) have kind "agent", source
+// "agent" and the fields below; other lines have kind null and none of them.
+export type LogRow = LogEntry;
 
 export type LevelFilter = "all" | "warnings" | "errors";
 // "all" for every line, "agents" for agent requests only, otherwise one source id.
@@ -25,7 +18,25 @@ export const NO_FILTER: LogFilter = { level: "all", source: "all", text: "", sho
 
 export const isAgent = (line: LogRow): boolean => line.kind === "agent";
 
-// Warnings keep errors too: both need attention.
+// The server filters (GET /api/logs `source`, `level`, `q`, `kind`). Warnings keep errors too, as a list
+// `warn,error`; `fallbackLevel` sends none and leaves the level to `levelMatches`, for a server that takes
+// one level only.
+export function logQuery(f: LogFilter, fallbackLevel = false): URLSearchParams {
+  const p = new URLSearchParams();
+  if (f.source === "agents") p.set("kind", "agent");
+  else {
+    if (f.source !== "all") p.set("source", f.source);
+    if (!f.showAgents) p.set("kind", "other");
+  }
+  if (f.level === "errors") p.set("level", "error");
+  else if (f.level === "warnings" && !fallbackLevel) p.set("level", "warn,error");
+  const q = f.text.trim();
+  if (q) p.set("q", q);
+  return p;
+}
+
+// The same rules on the client, for lines that arrive live (the live channel is not filtered) and for the
+// level fallback.
 export function levelMatches(level: LevelFilter, line: LogRow): boolean {
   if (level === "all") return true;
   return level === "warnings" ? line.level !== "info" : line.level === "error";
@@ -41,27 +52,14 @@ export function lineMatches(f: LogFilter, line: LogRow): boolean {
     if (f.source !== "all" && line.source !== f.source) return false;
   }
   const q = f.text.trim().toLowerCase();
-  if (!q) return true;
-  return line.text.toLowerCase().includes(q) || line.source.toLowerCase().includes(q) || (line.tool ?? "").toLowerCase().includes(q) || (line.client ?? "").toLowerCase().includes(q);
+  // As the server's q: text or source, ignoring case.
+  return !q || line.text.toLowerCase().includes(q) || line.source.toLowerCase().includes(q);
 }
 
 export const filterLog = (lines: LogRow[], f: LogFilter): LogRow[] => lines.filter((l) => lineMatches(f, l));
 
 export function isFiltered(f: LogFilter): boolean {
   return f.level !== "all" || f.source !== "all" || f.text.trim() !== "" || !f.showAgents;
-}
-
-// Counts for the level segment, over the lines the source and text filters leave.
-export function levelCounts(lines: LogRow[], f: LogFilter): { warnings: number; errors: number } {
-  const rest = { ...f, level: "all" as const };
-  let warnings = 0;
-  let errors = 0;
-  for (const l of lines) {
-    if (!lineMatches(rest, l)) continue;
-    if (l.level !== "info") warnings++;
-    if (l.level === "error") errors++;
-  }
-  return { warnings, errors };
 }
 
 // Active filters as removable chips; `clear` is the part of the filter each chip resets.
@@ -75,30 +73,29 @@ export function filterChips(f: LogFilter): { label: string; clear: Partial<LogFi
   return chips;
 }
 
-// The sources named in the log, for the source picker; agent lines are listed under Agent requests instead.
-export function logSources(lines: LogRow[]): { sources: string[]; agents: number } {
-  const set = new Set<string>();
-  let agents = 0;
-  for (const l of lines) {
-    if (isAgent(l)) agents++;
-    else set.add(l.source);
-  }
-  return { sources: [...set].sort(), agents };
-}
+export const tokensText = (tokens: number | undefined): string | null => (typeof tokens === "number" ? tokens.toLocaleString("en-US") : null);
 
-export function tokensText(tokens: LogRow["tokens"]): string | null {
-  if (tokens === null || tokens === undefined) return null;
-  if (typeof tokens === "number") return tokens.toLocaleString("en-US");
-  if (typeof tokens === "string") return tokens;
-  return typeof tokens.max === "number" ? `${tokens.used.toLocaleString("en-US")} / ${tokens.max.toLocaleString("en-US")}` : tokens.used.toLocaleString("en-US");
-}
-
-// Paused: the lines that arrived after the view stopped following.
+// Paused: the lines that arrived after the view stopped following and pass the filter (live lines are not
+// filtered by the server).
 export function newSince(lines: LogRow[], lastSeq: number | null, f: LogFilter): number {
   if (lastSeq === null) return 0;
   let n = 0;
   for (let i = lines.length - 1; i >= 0 && lines[i]!.seq > lastSeq; i--) if (lineMatches(f, lines[i]!)) n++;
   return n;
+}
+
+// Warning and error counts over the loaded lines that pass the other filters. Only meaningful while no level
+// filter is set: the server then sends every level, so the loaded lines hold them all. Null otherwise.
+export function levelCounts(lines: LogRow[], f: LogFilter): { warnings: number; errors: number } | null {
+  if (f.level !== "all") return null;
+  let warnings = 0;
+  let errors = 0;
+  for (const l of lines) {
+    if (!lineMatches(f, l)) continue;
+    if (l.level !== "info") warnings++;
+    if (l.level === "error") errors++;
+  }
+  return { warnings, errors };
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -112,3 +109,21 @@ export function logTime(iso: string): string {
 export function plainLines(lines: LogRow[], times: boolean): string {
   return lines.map((l) => [times ? logTime(l.ts) : null, l.level.toUpperCase(), isAgent(l) ? `agent ${l.tool ?? ""}`.trim() : l.source, l.text].filter(Boolean).join("  ")).join("\n");
 }
+
+// The query and scope of a docs_search line, for Open in Search. The server writes
+// `docs_search <query or q1 | q2> in <scope>: <status>, <n> tokens (<client>)`; a scope is source ids and
+// group:<name> entries. Several queries and library scopes are not reopened, since Search takes one of each.
+export function searchOf(line: Pick<LogRow, "text" | "tool" | "kind">): { query: string; scope: string } | null {
+  if (line.kind !== "agent" || line.tool !== "docs_search") return null;
+  const m = /^docs_search (.+?)(?: in (.+?))?: [a-z_,]+, \d+ tokens(?: \(.*\))?$/.exec(line.text);
+  if (!m || m[1]!.includes(" | ")) return null;
+  const scope = m[2] ?? "";
+  if (!scope) return { query: m[1]!, scope: "all" };
+  const parts = scope.split(", ");
+  // One group or one source id maps to a Search scope; anything else searches all sources.
+  if (parts.length === 1) return { query: m[1]!, scope: parts[0]!.startsWith("group:") ? parts[0]! : parts[0]!.includes("@") ? parts[0]! : "all" };
+  return { query: m[1]!, scope: "all" };
+}
+
+// One badge per status: a search with several queries reports them joined by commas.
+export const statusList = (status: string | undefined): string[] => (status ? [...new Set(status.split(",").map((x) => x.trim()).filter(Boolean))] : []);

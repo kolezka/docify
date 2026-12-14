@@ -17,8 +17,8 @@ class QueueStore {
       const v = await api<QueueView>("/api/queue");
       this.view = Array.isArray(v?.queued) ? v : null;
     } catch (err) {
-      // A missing route reads as "no queue on this server"; anything else keeps the last view.
-      if ((err as { code?: string }).code === "404" || (err as { code?: string }).code === "not_found") {
+      // A missing route (an older server) reads as "no queue here"; anything else keeps the last view.
+      if ((err as { code?: string }).code === "404") {
         this.supported = false;
         this.view = null;
       }

@@ -42,7 +42,8 @@
         outcome = parsed;
       }
     } catch (err) {
-      error = err instanceof ApiError && (err.code === "404" || err.code === "not_found") ? "This server cannot prepare a group yet. Prepare the sources one at a time from their pages." : errorText(err);
+      // A plain 404 is a server without the group route; group_unknown is a group that went away meanwhile.
+      error = err instanceof ApiError && err.code === "404" ? "This server cannot prepare a group yet. Prepare the sources one at a time from their pages." : errorText(err);
     } finally {
       busy = false;
     }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { ArrowDown, ArrowDownToLine, Bot, ChevronDown, ChevronRight, ChevronsUpDown, CircleX, Copy, Download, Ellipsis, Library, Pause, Search, TriangleAlert, X } from "@lucide/svelte";
   import ViewToolbar from "../components/ViewToolbar.svelte";
   import { Alert } from "../components/ui/alert/index.ts";
@@ -8,7 +8,8 @@
   import * as Select from "../components/ui/select/index.ts";
   import { api, errorText } from "../lib/api.ts";
   import type { LogFeedState } from "../lib/log-feed.ts";
-  import { filterChips, filterLog, isAgent, isFiltered, levelCounts, logSources, logTime, newSince, NO_FILTER, plainLines, tokensText, type LevelFilter, type LogFilter, type LogRow } from "../lib/log-filter.ts";
+  import { ApiError } from "../lib/api.ts";
+  import { filterChips, filterLog, isAgent, isFiltered, levelCounts, logQuery, logTime, newSince, NO_FILTER, plainLines, searchOf, statusList, tokensText, type LevelFilter, type LogFilter, type LogRow } from "../lib/log-filter.ts";
   import { PagedLogs } from "../lib/paged-logs.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
@@ -35,28 +36,51 @@
   let scroller = $state<HTMLElement | null>(null);
   let filterInput = $state<HTMLInputElement | null>(null);
 
+  // History comes filtered by the server; lines that arrive live are not, so the same rule runs here too.
   const lines = $derived(feedState.lines as LogRow[]);
   const matching = $derived(filterLog(lines, filter));
   const shown = $derived(matching.slice(-shownCount));
-  const counts = $derived(levelCounts(lines, filter));
   const chips = $derived(filterChips(filter));
-  const known = $derived(logSources(lines));
   const fresh = $derived(follow ? 0 : newSince(lines, seenSeq, filter));
   const connected = $derived(feedState.live && !sources.liveNotice);
+  // Level counts need every level, so they are taken while no level is chosen and kept for the same other filters.
+  const otherKey = $derived(JSON.stringify({ ...filter, level: "all" }));
+  let counted = $state<{ key: string; warnings: number; errors: number } | null>(null);
+  $effect(() => {
+    const c = feedState.loading ? null : levelCounts(lines, filter);
+    if (c) counted = { key: otherKey, ...c };
+  });
+  const counts = $derived(counted && counted.key === otherKey ? counted : null);
 
-  const sourceOptions = $derived([
-    { value: "all", label: "All activity", section: "all" },
-    { value: "agents", label: "Agent requests", section: "agents", note: nf(known.agents) },
-    ...known.sources.map((id) => ({ value: id, label: id, section: "sources" })),
-    // A source picked from a line stays listed even when it has no lines left in the buffer.
-    ...(filter.source !== "all" && filter.source !== "agents" && !known.sources.includes(filter.source) ? [{ value: filter.source, label: filter.source, section: "sources" }] : []),
-  ]);
+  // Registered sources, then any other source the loaded lines name (a removed source, the server itself).
+  const sourceOptions = $derived.by(() => {
+    const ids = new Set((sources.list ?? []).map((x) => x.id));
+    for (const l of lines) if (!isAgent(l)) ids.add(l.source);
+    if (filter.source !== "all" && filter.source !== "agents") ids.add(filter.source);
+    return [
+      { value: "all", label: "All activity", section: "all" },
+      { value: "agents", label: "Agent requests", section: "agents" },
+      ...[...ids].sort().map((id) => ({ value: id, label: id, section: "sources" })),
+    ];
+  });
   const sourceLabel = $derived(sourceOptions.find((o) => o.value === filter.source)?.label ?? filter.source);
 
   function setFilter(patch: Partial<LogFilter>) {
     filter = { ...filter, ...patch };
     shownCount = PAGE;
   }
+
+  // The text filter goes to the server after a short pause in typing.
+  let textDraft = $state("");
+  let textTimer: ReturnType<typeof setTimeout> | undefined;
+  function typeText(value: string) {
+    textDraft = value;
+    clearTimeout(textTimer);
+    textTimer = setTimeout(() => setFilter({ text: value }), 250);
+  }
+  $effect(() => {
+    if (filter.text !== textDraft.trim() && !textTimer) textDraft = filter.text;
+  });
 
   // Following keeps the newest line in view; scrolling up pauses, the pill or Follow jumps back.
   async function toBottom() {
@@ -125,8 +149,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
-  // The query of a docs_search line, for Open in Search: the text between the first pair of quotes.
-  const queryOf = (text: string) => /[“"]([^”"]+)[”"]/.exec(text)?.[1] ?? null;
 
   function key(e: KeyboardEvent) {
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
@@ -136,28 +158,64 @@
     filterInput?.focus();
   }
 
-  onMount(() => {
+  // One feed per filter: history pages from the server with the filter applied, then the live lines after it.
+  // A server that takes one level only answers 400 to "warn,error"; the level is then filtered here instead.
+  let levelFallback = false;
+  $effect(() => {
+    // Only the filter starts a new feed; everything the feed writes is untracked, or each write would restart it.
+    const f = { ...filter };
+    untrack(() => startFeed(f));
+    return () => stopFeed?.();
+  });
+  let stopFeed: (() => void) | undefined;
+  function startFeed(f: LogFilter) {
+    stopFeed?.();
     let stopped = false;
     let leave: (() => void) | undefined;
-    const feed = new PagedLogs(
-      (before, signal) => api(`/api/logs?${before === null ? "tail=1" : `before=${before}`}&limit=1000`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) }),
-      (next) => {
-        feedState = next;
+    let feed: PagedLogs;
+    const start = () => {
+      const page = (before: number | null, signal: AbortSignal) => {
+        const query = logQuery(f, levelFallback);
+        query.set("limit", "1000");
+        if (before === null) query.set("tail", "1");
+        else query.set("before", String(before));
+        return api(`/api/logs?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) });
+      };
+      feed = new PagedLogs(
+        async (before, signal) => {
+          try {
+            return await page(before, signal);
+          } catch (err) {
+            // The level list is refused by a server that takes one level: ask again without it.
+            if (!(err instanceof ApiError && err.code === "invalid_input" && (err.field === "level" || err.message.startsWith("level:")) && f.level === "warnings" && !levelFallback)) throw err;
+            levelFallback = true;
+            return page(before, signal);
+          }
+        },
+        (next) => {
+          if (stopped) return;
+          feedState = next;
+          hasOlder = feed.hasOlder;
+        },
+      );
+      loadOlder = async () => {
+        await feed.load();
+        if (stopped) return;
         hasOlder = feed.hasOlder;
-      },
-    );
-    loadOlder = async () => {
-      await feed.load();
-      hasOlder = feed.hasOlder;
-      if (!stopped && !feed.state.error) leave ??= sources.live.logs(() => feed.after, (entries) => feed.append(entries));
+        if (!feed.state.error) leave ??= sources.live.logs(() => feed.after, (entries) => feed.append(entries));
+      };
+      void loadOlder();
     };
-    void loadOlder();
-    return () => {
+    feedState = { lines: [], loading: true, live: false, capped: false, error: "" };
+    open = {};
+    start();
+    stopFeed = () => {
       stopped = true;
       leave?.();
       feed.dispose();
+      stopFeed = undefined;
     };
-  });
+  }
 
   const LEVELS: { value: LevelFilter; label: string }[] = [
     { value: "all", label: "All" },
@@ -186,8 +244,8 @@
       <span class="sr-only">Filter lines</span>
       <input
         bind:this={filterInput}
-        value={filter.text}
-        oninput={(e) => setFilter({ text: e.currentTarget.value })}
+        value={textDraft}
+        oninput={(e) => typeText(e.currentTarget.value)}
         class="min-w-0 flex-1 bg-transparent font-mono text-[13px] outline-none placeholder:font-sans placeholder:text-muted-foreground"
         placeholder="Filter lines or sources"
       />
@@ -207,7 +265,7 @@
         >
           {#if lv.value === "warnings"}<TriangleAlert size={16} strokeWidth={1.75} class="text-warn" aria-hidden="true" />{:else if lv.value === "errors"}<CircleX size={16} strokeWidth={1.75} class="text-bad" aria-hidden="true" />{/if}
           {lv.label}
-          {#if lv.value !== "all"}<span class="font-mono text-[12px] text-muted-foreground">{nf(lv.value === "warnings" ? counts.warnings : counts.errors)}</span>{/if}
+          {#if lv.value !== "all" && counts}<span class="font-mono text-[12px] text-muted-foreground" title="In the loaded lines">{nf(lv.value === "warnings" ? counts.warnings : counts.errors)}</span>{/if}
         </button>
       {/each}
     </div>
@@ -220,7 +278,7 @@
         <Select.Item value="all" label="All activity" />
         <Select.Group>
           <Select.GroupHeading>Agents</Select.GroupHeading>
-          <Select.Item value="agents" label="Agent requests" note={nf(known.agents)} />
+          <Select.Item value="agents" label="Agent requests" />
         </Select.Group>
         {#if sourceOptions.some((o) => o.section === "sources")}
           <Select.Group>
@@ -246,7 +304,7 @@
         <div class="xl:hidden">
           <DropdownMenu.Label>Level</DropdownMenu.Label>
           <DropdownMenu.RadioGroup value={filter.level} onValueChange={(v) => setFilter({ level: v as LevelFilter })}>
-            {#each LEVELS as lv (lv.value)}<DropdownMenu.RadioItem value={lv.value}>{lv.label}{#if lv.value !== "all"} <span class="font-mono text-[12px] text-muted-foreground">{nf(lv.value === "warnings" ? counts.warnings : counts.errors)}</span>{/if}</DropdownMenu.RadioItem>{/each}
+            {#each LEVELS as lv (lv.value)}<DropdownMenu.RadioItem value={lv.value}>{lv.label}{#if lv.value !== "all" && counts} <span class="font-mono text-[12px] text-muted-foreground">{nf(lv.value === "warnings" ? counts.warnings : counts.errors)}</span>{/if}</DropdownMenu.RadioItem>{/each}
           </DropdownMenu.RadioGroup>
           <DropdownMenu.Separator />
         </div>
@@ -264,12 +322,12 @@
 
 <div class="flex min-h-0 flex-1 flex-col">
   <div class="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-1 text-[12px] text-muted-foreground">
-    <span class="whitespace-nowrap" aria-live="polite">{matching.length === lines.length ? `${nf(lines.length)} lines` : `${nf(matching.length)} of ${nf(lines.length)} lines`}</span>
+    <span class="whitespace-nowrap" aria-live="polite">{nf(matching.length)} {matching.length === 1 ? "line" : "lines"}{isFiltered(filter) ? " match" : ""}</span>
     <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
       {#each chips as c (c.label)}
-        <button type="button" class="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-background px-2 text-[12px] text-foreground hover:bg-muted" aria-label={`Remove filter ${c.label}`} onclick={() => setFilter(c.clear)}>{c.label}<X size={12} strokeWidth={1.75} aria-hidden="true" /></button>
+        <button type="button" class="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-background px-2 text-[12px] text-foreground hover:bg-muted" aria-label={`Remove filter ${c.label}`} onclick={() => (c.clear.text !== undefined && (textDraft = ""), setFilter(c.clear))}>{c.label}<X size={12} strokeWidth={1.75} aria-hidden="true" /></button>
       {/each}
-      {#if isFiltered(filter)}<button type="button" class="text-[12px] text-primary hover:underline" onclick={() => setFilter({ ...NO_FILTER })}>Clear all</button>{/if}
+      {#if isFiltered(filter)}<button type="button" class="text-[12px] text-primary hover:underline" onclick={() => ((textDraft = ""), setFilter({ ...NO_FILTER }))}>Clear all</button>{/if}
     </div>
     <span class="max-lg:hidden">Docify activity, Graphify output and agent requests over MCP</span>
   </div>
@@ -302,7 +360,7 @@
         {#each shown as line (line.seq)}
           {#if isAgent(line)}
             {@const st = open[line.seq]}
-            {@const q = line.tool === "docs_search" ? queryOf(line.text) : null}
+            {@const again = searchOf(line)}
             <div class={cn(st && "bg-muted/50")} role="row">
               <button type="button" class="flex w-full items-start gap-3 px-4 py-1 text-left font-mono text-[12px] leading-5 hover:bg-muted/60" aria-expanded={!!st} onclick={() => toggle(line)}>
                 <span class="w-4 shrink-0 pt-0.5 text-primary" role="cell"><Bot size={16} strokeWidth={1.75} aria-hidden="true" /><span class="sr-only">Agent request</span></span>
@@ -315,11 +373,11 @@
                 <div class={cn("mr-4 mb-2 rounded-lg border border-border bg-background max-sm:ml-4", times ? "ml-[152px]" : "ml-[28px]")}>
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-[12px]">
                     {#if line.client}<span><span class="text-muted-foreground">Client</span> {line.client}</span>{/if}
-                    {#if line.status}<span class="flex items-center gap-1.5"><span class="text-muted-foreground">Status</span> <Badge tone={searchTone(line.status)} label={line.tool === "docs_search" ? searchStatusLabel(line.status) : line.status} /></span>{/if}
+                    {#if line.status}<span class="flex items-center gap-1.5"><span class="text-muted-foreground">Status</span> {#each statusList(line.status) as st (st)}<Badge tone={searchTone(st)} label={line.tool === "docs_search" ? searchStatusLabel(st) : st} />{/each}</span>{/if}
                     {#if tokensText(line.tokens)}<span><span class="text-muted-foreground">Tokens</span> <span class="font-mono">{tokensText(line.tokens)}</span></span>{/if}
                     <span class="flex-1"></span>
                     {#if st.text !== null}<button type="button" class={buttonVariants({ variant: "outline", size: "sm" })} onclick={() => copy(st.text!, "Response copied")}><Copy size={16} strokeWidth={1.75} />Copy Response</button>{/if}
-                    {#if q}<button type="button" class={buttonVariants({ variant: "outline", size: "sm" })} onclick={() => nav.searchScope("all", q)}><Search size={16} strokeWidth={1.75} />Open in Search</button>{/if}
+                    {#if again}<button type="button" class={buttonVariants({ variant: "outline", size: "sm" })} onclick={() => nav.searchScope(again.scope, again.query)}><Search size={16} strokeWidth={1.75} />Open in Search</button>{/if}
                   </div>
                   {#if st.error}
                     <p class="px-3 py-2 text-[12px] text-muted-foreground">{st.error}</p>
@@ -354,7 +412,7 @@
             <div class="font-medium" role="cell">{feedState.loading ? "Loading lines…" : filter.level === "errors" ? "No errors" : filter.level === "warnings" ? "No warnings or errors" : lines.length ? "No matching lines" : "No application logs yet"}</div>
             {#if !feedState.loading}
               <p class="mt-1 text-[13px] text-muted-foreground">{isFiltered(filter) ? "Clear the filters to see every line." : "Add or prepare a source to see progress, warnings and Graphify output here. Earlier runs were not recorded."}</p>
-              {#if isFiltered(filter)}<button type="button" class={cn(buttonVariants({ variant: "outline" }), "mt-3")} onclick={() => setFilter({ ...NO_FILTER })}>Clear Filters</button>{/if}
+              {#if isFiltered(filter)}<button type="button" class={cn(buttonVariants({ variant: "outline" }), "mt-3")} onclick={() => ((textDraft = ""), setFilter({ ...NO_FILTER }))}>Clear Filters</button>{/if}
             {/if}
           </div>
         {/each}
