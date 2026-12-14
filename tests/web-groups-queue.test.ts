@@ -225,7 +225,8 @@ test("documents refuse unreadable generation stats instead of guessing graph mem
   expect(await inGraph()).toEqual([200, [true, false]]);
   setStats("{}");
   expect(await inGraph()).toEqual([200, [true, true]]);
-  for (const bad of ["{not json", "[]", '{"graphMissing":"plain.md"}', '{"graphMissing":[1]}']) {
+  // An empty string is no stats at all, not an empty object (review 2 of PR 108).
+  for (const bad of ["", "{not json", "[]", '{"graphMissing":"plain.md"}', '{"graphMissing":[1]}']) {
     setStats(bad);
     const r = await call("/api/sources/docs@1/documents");
     expect([bad, r.status, r.data.code]).toEqual([bad, 500, "generation_unreadable"]);

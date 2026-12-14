@@ -763,7 +763,7 @@ export function createApi(deps: ApiDeps) {
           // Unreadable stats are an error like crawl_unreadable: guessing would report a document in the graph.
           const unreadable = () => new DocifyError("generation_unreadable", `the stats of generation ${generation.id} of ${source.id} cannot be read`);
           let stats: unknown;
-          try { stats = JSON.parse(generation.stats || "{}"); } catch { throw unreadable(); }
+          try { stats = JSON.parse(generation.stats); } catch { throw unreadable(); }
           if (!stats || typeof stats !== "object" || Array.isArray(stats)) throw unreadable();
           const listed = (stats as { graphMissing?: unknown }).graphMissing;
           if (listed !== undefined && !(Array.isArray(listed) && listed.every((p) => typeof p === "string"))) throw unreadable();
