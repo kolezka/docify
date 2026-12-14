@@ -156,7 +156,8 @@ export const Generation = z
     embeddingModel: z.string().nullable(),
     embeddingDims: z.number().nullable(),
     graphStatus: z.string().nullable(),
-    stats: z.record(z.string(), z.unknown()),
+    stats: z.record(z.string(), z.unknown()).nullable(),
+    statsError: z.enum(["unreadable"]).nullable(),
   })
   .openapi("Generation");
 

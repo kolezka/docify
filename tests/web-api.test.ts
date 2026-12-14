@@ -127,6 +127,25 @@ test("a source can be read alone, with its generations, and is 404 when unknown"
   }
 });
 
+test("a generation with unreadable stats is marked in the list, the others stay readable", async () => {
+  const { d, roots, call } = await setup();
+  const id = await prepared(d, roots);
+  writeDocs(join(roots, "docs"), { "extra.md": "# Extra\n\nA second page.\n" });
+  await d.prepare(id, { graph: false, graphRunner: fakeGraph });
+  const [newest, older] = d.generations(id);
+  d.db.query("UPDATE generations SET stats = ? WHERE id = ?").run("{not json", older!.id);
+  const res = await call(`/api/sources/${encodeURIComponent(id)}/generations`);
+  expect(res.status).toBe(200);
+  const byId = new Map(res.data.generations.map((g: { id: number }) => [g.id, g]));
+  expect(byId.get(older!.id)).toMatchObject({ stats: null, statsError: "unreadable" });
+  expect(byId.get(newest!.id)).toMatchObject({ statsError: null, stats: { documents: 3 } });
+  for (const bad of ["", "[]", "null", "7"]) {
+    d.db.query("UPDATE generations SET stats = ? WHERE id = ?").run(bad, older!.id);
+    const again = await call(`/api/sources/${encodeURIComponent(id)}/generations`);
+    expect([bad, again.status, again.data.generations.find((g: { id: number }) => g.id === older!.id)?.statsError]).toEqual([bad, 200, "unreadable"]);
+  }
+});
+
 test("sources can be found by topic with query, and an over-long query is invalid input", async () => {
   const { d, roots, call } = await setup();
   const id = await prepared(d, roots);
