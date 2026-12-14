@@ -43,3 +43,8 @@ export function cancelMessage(saved: SourceInfo["savedCrawl"]): string {
   if (saved?.status !== "ok") return "Cancelling deletes the pages fetched so far. Pause keeps them.";
   return `Cancelling deletes the ${pagesText(saved.pages)} fetched so far. Pause ${saved.pages === 1 ? "keeps it" : "keeps them"}.`;
 }
+
+// The server words crawl_saved for the CLI (prepare --resume, --restart); the page names its own buttons.
+export function refusalText(code: string | undefined, message: string): string {
+  return code === "crawl_saved" ? "Has saved pages from a paused crawl. Open the source to Continue, Start Over or Discard them." : message;
+}

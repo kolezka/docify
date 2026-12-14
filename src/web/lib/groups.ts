@@ -1,4 +1,5 @@
 import type { SourceInfo } from "./api.ts";
+import { refusalText } from "./saved-crawl.ts";
 import { rowStatus } from "./source-row.ts";
 
 // Same rule as GROUP_RE, MAX_SOURCE_GROUPS and validateGroups in src/core/docify.ts; the server checks again.
@@ -93,7 +94,7 @@ export function parseGroupOutcome(value: unknown): GroupOutcome[] | null {
     if (!r || typeof r !== "object") return null;
     const o = r as Record<string, unknown>;
     if (typeof o.id !== "string" || (o.outcome !== "queued" && o.outcome !== "skipped" && o.outcome !== "refused")) return null;
-    out.push({ id: o.id, outcome: o.outcome, ...(typeof o.position === "number" ? { position: o.position } : {}), ...(typeof o.error === "string" ? { message: o.error } : {}) });
+    out.push({ id: o.id, outcome: o.outcome, ...(typeof o.position === "number" ? { position: o.position } : {}), ...(typeof o.error === "string" ? { message: refusalText(typeof o.code === "string" ? o.code : undefined, o.error) } : {}) });
   }
   return out;
 }
