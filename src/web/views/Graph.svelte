@@ -26,7 +26,7 @@
   const HINTS = ["type:concept", "type:document", "type:code", "is:ungrounded", "links:>5", "page:", "group:"];
   const FIELD_NOTE: Record<MatchField, string> = { label: "", id: "Node id", page: "Page", group: "Group", text: "Passage", filter: "" };
   const MAX_LINKS = 8;
-  const MAX_MISSING = 8;
+  const MAX_MISSING = 6;
 
   let sources = $state<SourceInfo[] | null>(null);
   let sourceId = $state("");
@@ -572,7 +572,7 @@
             <span class="flex-1">No grounding</span>
             <span class="font-mono text-[12px] text-muted-foreground">{nf(ungrounded)}</span>
           </div>
-          <p class="mt-1 px-1.5 pb-0.5 text-[12px] leading-4 text-muted-foreground">Hollow nodes have no grounding passage. Size follows links. Drag to turn, Shift-drag to pan.</p>
+          <p class="mt-1 px-1.5 pb-0.5 text-[12px] leading-4 text-muted-foreground">Hollow nodes have no grounding passage. Size follows links. A selection lights links up to 3 steps out, fainter with each step. Drag to turn, Shift-drag to pan.</p>
         </div>
 
         <div bind:this={zoomEl} class="absolute right-4 bottom-4 flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.5" role="toolbar" aria-label="View">
@@ -660,7 +660,7 @@
         <section class="border-t border-border pt-4">
           <SectionTitle title="Largest groups">{#snippet extra()}<span class="font-mono text-[12px] font-normal text-muted-foreground">{nf(graph!.groups.length)}</span>{/snippet}</SectionTitle>
           <ul class="flex flex-col">
-            {#each graph.groups.slice(0, 6) as g (g.label)}
+            {#each graph.groups.slice(0, 5) as g (g.label)}
               <li>
                 <button type="button" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted" aria-label={`Highlight this group: ${g.label}`} onclick={() => showGroup(g.label)}>
                   <span class="flex-1 truncate" title={g.label}>{g.label}</span><span class="font-mono text-[12px] text-muted-foreground">{g.size}</span>

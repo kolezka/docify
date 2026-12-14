@@ -231,7 +231,7 @@
       type="button"
       data-source={s.id}
       class={cn(
-        "flex w-full items-center gap-2 rounded-md py-1.5 pr-9 pl-2 text-left text-[14px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+        "flex w-full items-center gap-2 rounded-md py-0.5 pr-9 pl-2 text-left text-[14px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         detail.busy ? "min-h-14" : "min-h-11",
         selected ? "bg-accent font-medium text-accent-foreground" : "hover:bg-muted",
         twin && "twin-selected",

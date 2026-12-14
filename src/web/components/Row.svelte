@@ -13,7 +13,7 @@
   }: { label?: string; sub?: string; for?: string; class?: string; children?: Snippet; leading?: Snippet } = $props();
 </script>
 
-<div class={cn("flex min-h-12 items-center gap-4 border-t border-border px-4 py-2.5 first:border-t-0", className)}>
+<div class={cn("flex min-h-12 items-center gap-4 border-t border-border px-4 py-3 first:border-t-0", className)}>
   {#if leading}{@render leading()}{/if}
   {#if label !== undefined}
     <div class="min-w-0 flex-1">

@@ -213,6 +213,16 @@
   body {
     @apply bg-background font-sans text-[14px] leading-[1.45] text-foreground antialiased;
   }
+  /* Firefox draws spin buttons over the value in our narrow number fields; the sliders and typing cover stepping. */
+  input[type="number"] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
   button:not(:disabled),
   [role="option"],
   [role="menuitem"],

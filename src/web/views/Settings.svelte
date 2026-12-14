@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Archive, Box, CircleCheck, CircleDot, FileArchive, Gauge, GitBranch, Globe, HardDrive, Network, Pin, Terminal } from "@lucide/svelte";
+  import { Archive, Box, CircleCheck, CircleDot, Download, FileArchive, Gauge, GitBranch, Globe, HardDrive, Network, Pin, Terminal } from "@lucide/svelte";
   import RepositoryConnections from "../components/RepositoryConnections.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
@@ -353,7 +353,7 @@
     <div class={cn("flex shrink-0 flex-col items-end", opts.width ?? "w-[300px] max-w-[55%]")}>
       <div class="flex w-full items-center justify-end gap-2">
         {#if opts.number}
-          <input id={fieldId(key)} type="number" min={opts.min} max={opts.max} step={opts.step} placeholder={opts.placeholder} aria-invalid={!!err} aria-describedby={err ? `${fieldId(key)}-error` : undefined} class={input({ mono: true, invalid: !!err, class: "text-right" })} bind:value={f[key]} />
+          <input id={fieldId(key)} type="number" min={opts.min} max={opts.max} step={opts.step} placeholder={opts.placeholder} aria-invalid={!!err} aria-describedby={err ? `${fieldId(key)}-error` : undefined} class={input({ mono: true, invalid: !!err })} bind:value={f[key]} />
         {:else}
           <input id={fieldId(key)} placeholder={opts.placeholder} aria-invalid={!!err} aria-describedby={err ? `${fieldId(key)}-error` : undefined} class={input({ mono: opts.mono ?? true, invalid: !!err })} bind:value={f[key]} />
         {/if}
@@ -372,7 +372,7 @@
     <div class={cn("flex shrink-0 flex-col items-end", opts.width ?? "w-[300px] max-w-[55%]")}>
       <div class="flex w-full items-center justify-end gap-2">
         {#if opts.number}
-          <input id={fieldId(k)} type="number" min={opts.min} max={opts.max} step={opts.step} placeholder={opts.placeholder} aria-invalid={!!err} aria-describedby={err ? `${fieldId(k)}-error` : undefined} class={input({ mono: true, invalid: !!err, class: "text-right" })} bind:value={g[key]} />
+          <input id={fieldId(k)} type="number" min={opts.min} max={opts.max} step={opts.step} placeholder={opts.placeholder} aria-invalid={!!err} aria-describedby={err ? `${fieldId(k)}-error` : undefined} class={input({ mono: true, invalid: !!err })} bind:value={g[key]} />
         {:else}
           <input id={fieldId(k)} placeholder={opts.placeholder} aria-invalid={!!err} class={input({ mono: true, invalid: !!err })} bind:value={g[key]} />
         {/if}
@@ -459,7 +459,7 @@
           {:else if section === "backup"}
             <Group title="Export">
               <Row label="Export store" sub="Downloads one .tar.gz file. Fails while a source is being prepared.">
-                <button type="button" class={button({})} disabled={backupBusy} onclick={exportBackup}>Export Store</button>
+                <button type="button" class={button({})} disabled={backupBusy} onclick={exportBackup}><Download size={16} strokeWidth={1.75} aria-hidden="true" />Export Store</button>
               </Row>
             </Group>
             <Group title="Import" hint="Importing replaces this store. Restart docify mcp clients afterwards so they read it.">
@@ -491,7 +491,12 @@
           {:else if section === "embeddings"}
             <Group hint="Changing the embedding model means every source must be prepared again; until then search skips vector mode for them.">
               <Row label="Provider" sub="Embedding provider">
-                <Segmented options={providers} bind:value={form.embeddingProvider} label="Embedding provider" onchange={onProvider} />
+                <Select.Root type="single" value={form.embeddingProvider} onValueChange={(v) => { if (form && v && v !== form.embeddingProvider) { form.embeddingProvider = v as Provider; onProvider(v as Provider); } }} items={providers}>
+                  <Select.Trigger class="w-[200px]" aria-label="Embedding provider"><span class="min-w-0 flex-1 truncate text-left">{providers.find((o) => o.value === form?.embeddingProvider)?.label}</span></Select.Trigger>
+                  <Select.Content>
+                    {#each providers as o (o.value)}<Select.Item value={o.value} label={o.label} />{/each}
+                  </Select.Content>
+                </Select.Root>
               </Row>
               {@render field(form, "embeddingModel", "Model", {})}
               {@render field(form, "embeddingDims", "Dimensions", { number: true, min: "1", step: "1", width: "w-28" })}
@@ -508,12 +513,12 @@
               {/snippet}
             </Group>
             {#if form.embeddingProvider === "openai"}
-              <Group title="Server environment" hint="Only variable names are stored, never values. The server reads them when it starts.">
+              <Group title="Server environment" hint={`Only variable names are stored, never values. The server reads them when it starts.${remoteEmbeddings ? " Every search sends the query to this server." : ""}`}>
                 {@render field(form, "embeddingBaseUrlEnv", "Base URL variable", { sub: "Name only. The value stays in the environment.", env: true })}
                 {@render field(form, "embeddingApiKeyEnv", "API key variable", { env: true })}
               </Group>
             {/if}
-            {#if remoteEmbeddings}{@render warnLine("Every search sends the query to this server.")}{/if}
+            {#if remoteEmbeddings && form.embeddingProvider !== "openai"}{@render warnLine("Every search sends the query to this server.")}{/if}
           {:else if section === "search"}
             <Group title="Evidence thresholds">
               {@render field(form, "strongVectorSim", "Strong match similarity", { sub: "0 to 1, measured for bge models", number: true, min: "0", max: "1", step: "0.01", width: "w-28" })}
@@ -525,7 +530,12 @@
           {:else if section === "crawling"}
             <Group title="Default crawler" hint="Used for URL sources without their own crawler selection.">
               <Row label="Crawler">
-                <Segmented options={crawlProviders} bind:value={form.crawlProvider} label="Default crawl provider" />
+                <Select.Root type="single" value={form.crawlProvider} onValueChange={(v) => { if (form && v) form.crawlProvider = v as EditableConfig["crawlProvider"]; }} items={crawlProviders}>
+                  <Select.Trigger class="w-[200px]" aria-label="Default crawl provider"><span class="min-w-0 flex-1 truncate text-left">{crawlProviders.find((o) => o.value === form?.crawlProvider)?.label}</span></Select.Trigger>
+                  <Select.Content>
+                    {#each crawlProviders as o (o.value)}<Select.Item value={o.value} label={o.label} />{/each}
+                  </Select.Content>
+                </Select.Root>
               </Row>
             </Group>
             <Group title="Crawl limits" hint="Defaults for URL sources. Individual sources can override these limits.">
