@@ -344,7 +344,12 @@ export class Docify {
     this.overrides = config;
     this.current = { ...base, ...config };
     this.database = access === "query" ? openQueryDb(this.current.home) : openDb(this.current.home);
-    this.logs = new LogStore(() => this.config);
+    // Redact with the names this process started with and the ones config.json holds now: one
+    // save can turn agent logging on and name a new credential variable together.
+    this.logs = new LogStore(() => this.config, () => {
+      const live = this.liveConfig();
+      return live ? [this.config, live] : [this.config];
+    });
   }
 
   get db(): Database {
@@ -355,26 +360,31 @@ export class Docify {
     return this.current;
   }
 
-  // logAgentRequests as config.json says now: `docify mcp` runs for hours next to a `docify serve`
-  // where an administrator may turn it off. Re-read only when the file changes; unreadable is off.
-  private agentLogFlag?: { stamp: string; on: boolean };
-  logAgentRequestsNow(): boolean {
-    if ("logAgentRequests" in this.overrides) return this.overrides.logAgentRequests === true;
+  // config.json as it is now: `docify mcp` runs for hours next to a `docify serve` where an
+  // administrator may change it. Re-read only when the file changes; null when it cannot be read.
+  private liveFile?: { stamp: string; config: DocifyConfig | null };
+  private liveConfig(): DocifyConfig | null {
     let stamp = "missing";
     try {
       const st = statSync(configFilePath(this.current.home), { bigint: true });
       stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
     } catch {}
-    if (this.agentLogFlag?.stamp !== stamp) {
-      let on = false;
+    if (this.liveFile?.stamp !== stamp) {
+      let config: DocifyConfig | null = null;
       try {
-        on = loadConfig(this.current.home).logAgentRequests === true;
+        config = loadConfig(this.current.home);
       } catch (err) {
         console.error(`docify: agent request logging is off: ${err instanceof Error ? err.message : err}`);
       }
-      this.agentLogFlag = { stamp, on };
+      this.liveFile = { stamp, config };
     }
-    return this.agentLogFlag.on;
+    return this.liveFile.config;
+  }
+
+  // logAgentRequests as config.json says now; unreadable is off.
+  logAgentRequestsNow(): boolean {
+    if ("logAgentRequests" in this.overrides) return this.overrides.logAgentRequests === true;
+    return this.liveConfig()?.logAgentRequests === true;
   }
 
   close() {
