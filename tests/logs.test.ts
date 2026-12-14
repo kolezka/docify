@@ -199,3 +199,14 @@ test("a filtered page reports latest, the newest seq of the whole buffer, apart 
   expect((await page("?tail=1&q=absent")).latest).toBe(41);
   expect((await page("?after=41")).latest).toBe(41);
 });
+
+test("an existing but empty logs table reports latest 0", async () => {
+  const { home, get } = await setup();
+  const db = new Database(join(home, "logs.sqlite"), { create: true });
+  db.run("CREATE TABLE logs (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, source TEXT NOT NULL, stream TEXT NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL, kind TEXT, detail TEXT, response TEXT)");
+  db.close();
+  for (const query of ["", "?q=anything", "?tail=1&q=anything"]) {
+    const r = await get(query);
+    expect([query, r.status, (await r.json()).latest]).toEqual([query, 200, 0]);
+  }
+});
