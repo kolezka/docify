@@ -1,0 +1,238 @@
+import { describe, expect, test } from "bun:test";
+import { addGroup, groupPlan, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
+import { filterChips, filterLog, isFiltered, levelCounts, logSources, newSince, NO_FILTER, tokensText, type LogRow } from "../src/web/lib/log-filter.ts";
+import { adjacency, placeLabels, reach } from "../src/web/lib/inspector-graph.ts";
+import { groupSummary, homeGroup, otherGroups, parseView, pickSelectedRow, viewSections } from "../src/web/lib/sidebar-groups.ts";
+import { failedIn, rowDetail, rowStatus } from "../src/web/lib/source-row.ts";
+import type { SourceInfo } from "../src/web/lib/api.ts";
+
+function source(id: string, groups: string[], patch: Partial<SourceInfo> = {}): SourceInfo {
+  return {
+    id, groups, title: null, library: id, version: null, kind: "url", locator: "https://example.com", summary: null,
+    crawl: null, effectiveCrawl: null, crawlProvider: null, effectiveCrawlProvider: null, ignore: [], graphIgnore: [], includeCode: false,
+    refreshCron: null, state: "ready", graphRetry: null, savedCrawl: null,
+    activeGeneration: { id: 1, activatedAt: null, downloadedAt: null, embeddingModel: null, embeddingDims: null, graphStatus: "ok", stats: { passages: 12 } },
+    latest: null, ...patch,
+  };
+}
+
+describe("sidebar sections", () => {
+  const list = [
+    { id: "apple", groups: ["design", "mobile"], status: "ready" as const },
+    { id: "kmp", groups: ["kotlin", "mobile"], status: "preparing" as const },
+    { id: "api", groups: ["kotlin"], status: "failed" as const },
+    { id: "loose", groups: [], status: "stale" as const },
+  ];
+
+  test("by group lists a shared source under each group and keeps the member count", () => {
+    expect(viewSections(list, "groups", false).map((s) => [s.key, s.sources.map((x) => x.id), s.total])).toEqual([
+      ["design", ["apple"], 1],
+      ["kotlin", ["kmp", "api"], 2],
+      ["mobile", ["apple", "kmp"], 2],
+      ["", ["loose"], 1],
+    ]);
+  });
+
+  test("show sources once keeps each source under its first group only, with the full count", () => {
+    expect(viewSections(list, "groups", true).map((s) => [s.key, s.sources.map((x) => x.id), s.total])).toEqual([
+      ["design", ["apple"], 1],
+      ["kotlin", ["kmp", "api"], 2],
+      ["mobile", [], 2],
+      ["", ["loose"], 1],
+    ]);
+    expect(homeGroup(["mobile", "kotlin"])).toBe("kotlin");
+    expect(homeGroup([])).toBeNull();
+  });
+
+  test("by status orders preparing, failed, stopped, ready and drops empty sections", () => {
+    expect(viewSections(list, "status", false).map((s) => [s.title, s.sources.map((x) => x.id)])).toEqual([
+      ["Preparing", ["kmp"]],
+      ["Failed", ["api"]],
+      ["Last update stopped", ["loose"]],
+      ["Ready", ["apple"]],
+    ]);
+  });
+
+  test("none is one untitled section, and no sources give none", () => {
+    expect(viewSections(list, "none", false).map((s) => [s.title, s.sources.length])).toEqual([[null, 4]]);
+    expect(viewSections([], "none", false)).toEqual([]);
+  });
+
+  test("group summary counts failed, preparing and waiting members", () => {
+    expect(groupSummary([{ status: "failed" }, { status: "preparing" }, { status: "waiting" }, { status: "waiting" }, { status: "ready" }])).toEqual({ failed: 1, preparing: 1, waiting: 2 });
+  });
+
+  test("twins: the clicked row is the selection, others are twins; with no click the first row", () => {
+    expect(pickSelectedRow(["design", "mobile"], "mobile")).toBe("mobile");
+    expect(pickSelectedRow(["design", "mobile"], "kotlin")).toBe("design");
+    expect(pickSelectedRow(["design", "mobile"], null)).toBe("design");
+    expect(pickSelectedRow([], "design")).toBeNull();
+    expect(otherGroups(["design", "mobile"], "design")).toEqual(["mobile"]);
+  });
+
+  test("a stored view is read back; damaged values fall back to the defaults", () => {
+    expect(parseView('{"groupBy":"status","showOnce":true}')).toEqual({ groupBy: "status", showOnce: true });
+    expect(parseView('{"groupBy":"weird","showOnce":"yes"}')).toEqual({ groupBy: "groups", showOnce: false });
+    expect(parseView("{broken")).toEqual({ groupBy: "groups", showOnce: false });
+    expect(parseView(null)).toEqual({ groupBy: "groups", showOnce: false });
+  });
+});
+
+describe("source rows", () => {
+  test("paused beats the API state; a queued state reads as waiting", () => {
+    const held = { status: "ok" as const, held: true, pages: 199, startedAt: "2026-12-13T10:00:00Z" };
+    expect(rowStatus(source("a", [], { state: "stale", savedCrawl: held }))).toBe("paused");
+    expect(rowStatus(source("a", [], { state: "queued" as SourceInfo["state"] }))).toBe("waiting");
+    expect(rowStatus(source("a", [], { state: "failed" }))).toBe("failed");
+  });
+
+  test("the second line shows progress, passages or the failing phase", () => {
+    expect(rowDetail(source("a", [], { state: "preparing", latest: { id: 2, status: "staging", phase: "embed", progress: "1240/4063", error: null, startedAt: "", finishedAt: null } }))).toMatchObject({ text: "embed 1240/4063", progress: 1240 / 4063, busy: true });
+    expect(rowDetail(source("a", [], { state: "preparing", latest: { id: 2, status: "staging", phase: "collect", progress: null, error: null, startedAt: "", finishedAt: null } }))).toMatchObject({ text: "collect starting", progress: null });
+    expect(rowDetail(source("a", []))).toMatchObject({ text: "12 passages", mono: true });
+    expect(rowDetail(source("a", [], { state: "failed", latest: { id: 2, status: "failed", phase: "graph", progress: null, error: "x", startedAt: "", finishedAt: null } }))).toMatchObject({ text: "Failed in graph extraction", tone: "bad" });
+    expect(failedIn(null)).toBe("Failed");
+  });
+});
+
+describe("groups", () => {
+  const list = [source("apple", ["design", "mobile"]), source("kmp", ["kotlin", "mobile"], { state: "preparing" }), source("api", ["kotlin"], { state: "failed", activeGeneration: null })];
+
+  test("scope lists all sources, each group with its size, then prepared sources", () => {
+    expect(scopeOptions(list).map((o) => [o.value, o.trigger, o.note ?? null])).toEqual([
+      ["", "All sources", null],
+      ["group:design", "Group design", "1 source"],
+      ["group:kotlin", "Group kotlin", "2 sources"],
+      ["group:mobile", "Group mobile", "2 sources"],
+      ["apple", "apple", null],
+      ["kmp", "kmp", null],
+    ]);
+  });
+
+  test("scope body names a known group or prepared source, and nothing for stale values", () => {
+    expect(scopeBody("group:kotlin", list)).toEqual({ groups: ["kotlin"] });
+    expect(scopeBody("group:gone", list)).toEqual({});
+    expect(scopeBody("apple", list)).toEqual({ sources: ["apple"] });
+    expect(scopeBody("api", list)).toEqual({});
+    expect(scopeBody("", list)).toEqual({});
+  });
+
+  test("update plan skips a preparing member; retry failed takes only failed ones", () => {
+    expect(groupPlan(list, "kotlin", false).map((p) => [p.id, p.run, p.text])).toEqual([
+      ["kmp", false, "Skipped: already preparing"],
+      ["api", true, "Will prepare · failed last time"],
+    ]);
+    expect(groupPlan(list, "kotlin", true).map((p) => p.id)).toEqual(["api"]);
+    expect(groupPlan(list, "mobile", false).find((p) => p.id === "apple")?.also).toEqual(["design"]);
+  });
+
+  test("group outcomes are read from known shapes; an unknown shape is null, not empty", () => {
+    expect(parseGroupOutcome({ sources: [{ id: "a", outcome: "queued" }, { source: "b", status: "skipped", error: "busy" }] })).toEqual([
+      { id: "a", outcome: "queued" },
+      { id: "b", outcome: "skipped", message: "busy" },
+    ]);
+    expect(parseGroupOutcome({ ok: true })).toBeNull();
+    expect(parseGroupOutcome({ sources: [{ id: "a" }] })).toBeNull();
+    expect(parseGroupOutcome([])).toEqual([]);
+  });
+
+  test("chips editor suggests existing groups, offers to create a valid new one and explains an invalid one", () => {
+    expect(suggestGroups(["design", "kotlin"], ["design"], "")).toEqual({ add: ["kotlin"], create: null, error: null });
+    expect(suggestGroups(["design", "kotlin"], [], "ko")).toEqual({ add: ["kotlin"], create: "ko", error: null });
+    expect(suggestGroups(["design"], [], "Bad Name")).toMatchObject({ create: null, error: expect.stringContaining("is not a valid group name") });
+    expect(suggestGroups([], Array.from({ length: 20 }, (_, i) => `g${i}`), "x").error).toBe("A source can be in at most 20 groups.");
+    expect(addGroup(["b"], " A ")).toEqual(["a", "b"]);
+    expect(addGroup(["b"], "b")).toEqual(["b"]);
+    expect(addGroup(["b"], "-bad")).toEqual(["b"]);
+  });
+
+  test("rename and remove change one source's list without duplicates", () => {
+    expect(renameIn(["design", "mobile"], "design", "mobile")).toEqual(["mobile"]);
+    expect(renameIn(["design", "mobile"], "design", "ui")).toEqual(["mobile", "ui"]);
+    expect(renameIn(["design", "mobile"], "design", null)).toEqual(["mobile"]);
+  });
+});
+
+describe("log filter", () => {
+  const line = (seq: number, patch: Partial<LogRow>): LogRow => ({ seq, ts: "2026-12-13T13:56:31Z", source: "apple", stream: "stdout", level: "info", text: "embed 10/20", ...patch });
+  const lines = [
+    line(1, {}),
+    line(2, { level: "warn", source: "kotlin", text: "graph is partial" }),
+    line(3, { level: "error", source: "kotlin", text: "exited 143" }),
+    line(4, { kind: "agent", source: "agents", tool: "docs_search", client: "Work laptop", status: "ok", tokens: { used: 1450, max: 1500 }, text: "docs_search “split view”" }),
+  ];
+
+  test("level, source, agents and text combine", () => {
+    expect(filterLog(lines, NO_FILTER).map((l) => l.seq)).toEqual([1, 2, 3, 4]);
+    expect(filterLog(lines, { ...NO_FILTER, level: "warnings" }).map((l) => l.seq)).toEqual([2, 3]);
+    expect(filterLog(lines, { ...NO_FILTER, level: "errors" }).map((l) => l.seq)).toEqual([3]);
+    expect(filterLog(lines, { ...NO_FILTER, source: "kotlin" }).map((l) => l.seq)).toEqual([2, 3]);
+    expect(filterLog(lines, { ...NO_FILTER, source: "agents" }).map((l) => l.seq)).toEqual([4]);
+    expect(filterLog(lines, { ...NO_FILTER, showAgents: false }).map((l) => l.seq)).toEqual([1, 2, 3]);
+    // The text filter also matches the source name and the agent's client.
+    expect(filterLog(lines, { ...NO_FILTER, text: "KOTLIN" }).map((l) => l.seq)).toEqual([2, 3]);
+    expect(filterLog(lines, { ...NO_FILTER, text: "laptop" }).map((l) => l.seq)).toEqual([4]);
+  });
+
+  test("level counts follow the other filters", () => {
+    expect(levelCounts(lines, NO_FILTER)).toEqual({ warnings: 2, errors: 1 });
+    expect(levelCounts(lines, { ...NO_FILTER, source: "apple" })).toEqual({ warnings: 0, errors: 0 });
+  });
+
+  test("chips name each active filter and say how to clear it", () => {
+    expect(isFiltered(NO_FILTER)).toBe(false);
+    expect(filterChips({ level: "errors", source: "kotlin", text: " exit ", showAgents: false })).toEqual([
+      { label: "Level: Errors", clear: { level: "all" } },
+      { label: "Source: kotlin", clear: { source: "all" } },
+      { label: "Agent requests hidden", clear: { showAgents: true } },
+      { label: "Text: “exit”", clear: { text: "" } },
+    ]);
+    expect(filterChips({ ...NO_FILTER, source: "agents", showAgents: false }).map((c) => c.label)).toEqual(["Agent requests only"]);
+  });
+
+  test("sources come from non-agent lines; agent lines are counted apart", () => {
+    expect(logSources(lines)).toEqual({ sources: ["apple", "kotlin"], agents: 1 });
+    expect(logSources(lines.slice(0, 3))).toEqual({ sources: ["apple", "kotlin"], agents: 0 });
+  });
+
+  test("new lines while paused count only those after the last seen seq that pass the filter", () => {
+    expect(newSince(lines, 1, NO_FILTER)).toBe(3);
+    expect(newSince(lines, 1, { ...NO_FILTER, level: "errors" })).toBe(1);
+    expect(newSince(lines, null, NO_FILTER)).toBe(0);
+  });
+
+  test("token counts read as used / max, a bare number or nothing", () => {
+    expect(tokensText({ used: 1450, max: 1500 })).toBe("1,450 / 1,500");
+    expect(tokensText(296)).toBe("296");
+    expect(tokensText(undefined)).toBeNull();
+  });
+});
+
+describe("graph inspector helpers", () => {
+  // 0 - 1 - 2 - 3 - 4, plus 5 alone
+  const adj = adjacency(6, [{ source: 0, target: 1 }, { source: 2, target: 1 }, { source: 2, target: 3 }, { source: 3, target: 4 }, { source: 9, target: 0 }]);
+
+  test("reach follows links either way and does not count the node itself", () => {
+    expect(adj.out[2]).toEqual([1, 3]);
+    expect(adj.inc[1]).toEqual([0, 2]);
+    expect(reach(adj, 0)).toEqual({ two: 2, three: 3 });
+    expect(reach(adj, 2)).toEqual({ two: 4, three: 4 });
+    expect(reach(adj, 5)).toEqual({ two: 0, three: 0 });
+    expect(reach(adj, 7)).toBeNull();
+  });
+
+  test("labels take the first free side and never cover a keep-out rect or each other", () => {
+    const wish = (index: number, x: number, y: number) => ({ index, x, y, r: 4, width: 60, height: 20, main: false });
+    const placed = placeLabels([wish(0, 100, 100), wish(1, 100, 100)], { width: 400, height: 300 }, []);
+    expect(placed.map((p) => [p.index, p.x, p.y])).toEqual([
+      [0, 70, 108],
+      // Right of the node would touch label 0 within the 4 px gap, so it goes above.
+      [1, 70, 72],
+    ]);
+    // A legend straight under the node pushes the label to the right; one that also reaches the right side, above.
+    expect(placeLabels([wish(0, 100, 100)], { width: 400, height: 300 }, [{ x: 60, y: 115, w: 80, h: 100 }])[0]).toMatchObject({ x: 108, y: 90 });
+    expect(placeLabels([wish(0, 100, 100)], { width: 400, height: 300 }, [{ x: 0, y: 105, w: 200, h: 100 }])[0]).toMatchObject({ x: 70, y: 72 });
+    // No room anywhere: left out.
+    expect(placeLabels([wish(0, 10, 10)], { width: 20, height: 20 }, [])).toEqual([]);
+  });
+});
