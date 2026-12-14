@@ -14,8 +14,24 @@
   }
 }
 
-/* Tokens from .design/design-system.md under shadcn names. Geist cannot be served here (the CSP allows
-   only bundled fonts and the server is not ours to change), so text uses the system stack. */
+/* Geist and Geist Mono (SIL OFL 1.1, /fonts/LICENSE.txt), variable fonts served by server.ts from the pinned
+   `geist` package, so `font-src 'self'` holds. bundle.ts marks /fonts/* external so the URLs stay as written. */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Tokens from .design/design-system.md under shadcn names. */
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.21 0.006 286);
@@ -132,8 +148,8 @@
 }
 
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
 @theme inline {
