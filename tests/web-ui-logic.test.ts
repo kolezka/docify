@@ -276,3 +276,17 @@ describe("documents tab", () => {
     expect(foldersOf(docs, "B.MD").map((f) => [f.name, f.files.map((x) => x.name)])).toEqual([["guide", ["b.md"]]]);
   });
 });
+
+// The sidebar's prepare item sends resume:true whenever pages are saved (prepareSource), held or not,
+// so its label must say Continue; "Retry" on a failed crawl that left pages promised a fresh start.
+test("the primary action says Continue whenever a saved crawl will be continued", async () => {
+  const { primaryActionLabel } = await import("../src/web/lib/source-row.ts");
+  const saved = (held: boolean) => ({ status: "ok" as const, held, pages: 12, startedAt: "2026-12-14T17:09:29.732Z" });
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: saved(false) })).toBe("Continue");
+  expect(primaryActionLabel({ kind: "url", state: "stale", savedCrawl: saved(false) })).toBe("Continue");
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: saved(true) })).toBe("Continue");
+  // Without saved pages, or with unreadable ones, the label is the plain prepare it sends.
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: null })).toBe("Retry");
+  expect(primaryActionLabel({ kind: "url", state: "failed", savedCrawl: { status: "unreadable" } })).toBe("Retry");
+  expect(primaryActionLabel({ kind: "url", state: "ready", savedCrawl: null })).toBe("Update");
+});
