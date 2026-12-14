@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { ChevronDown, ChevronRight, Circle, CircleCheck, CircleDot, Clock, Download, ExternalLink, FileStack, FileText, Folder, FolderX, Network, Pause, Play, RefreshCw, RotateCcw, Search, Sparkles, Trash2, X } from "@lucide/svelte";
+  import { ChevronRight, Circle, Ellipsis, CircleCheck, CircleDot, Clock, Download, ExternalLink, FileStack, FileText, Folder, FolderX, Network, Pause, Play, RefreshCw, RotateCcw, Search, Sparkles, Trash2, X } from "@lucide/svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
   import Row from "../components/Row.svelte";
@@ -497,7 +497,7 @@
 {:else}
   <ViewToolbar inspector="source">
     {#snippet heading()}
-      <h1 class="flex min-w-0 shrink items-center gap-2 text-[15px] font-semibold"><span class="truncate" title={s.title ?? undefined}>{s.id}</span>{@render stateBadge()}</h1>
+      <h1 class="flex min-w-0 shrink items-center gap-2 text-[15px] font-semibold"><span class="truncate" title={s.title ? `${s.title} (${s.id})` : s.id}>{s.title ?? (s.id.endsWith("@unknown") ? s.library : s.id)}</span>{@render stateBadge()}</h1>
     {/snippet}
     {#snippet center()}
       <Segmented
@@ -524,22 +524,22 @@
           {/if}
           <button type="button" class={capsuleOutline} disabled={busy} onclick={() => (cancelNeedsConfirm(s) ? (confirmCancel = true) : cancel())}><X size={14} />Cancel</button>
         {:else}
-          <span class="inline-flex">
+          <span class="inline-flex gap-2">
             {#if saved?.status === "ok"}
-              <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => continueCrawl(true)}>Continue</button>
+              <button type="button" class={capsuleButton()} disabled={busy} onclick={() => continueCrawl(true)}><Play size={16} strokeWidth={1.75} />Continue</button>
             {:else if saved?.status === "unreadable"}
-              <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => openConfirm("startOver")}>Start Over</button>
+              <button type="button" class={capsuleButton()} disabled={busy} onclick={() => openConfirm("startOver")}><RotateCcw size={16} strokeWidth={1.75} />Start Over</button>
             {:else}
-              <button type="button" class={capsuleButton({ class: "rounded-r-none pr-2" })} disabled={busy} onclick={() => prepare(true)}>{primaryLabel}</button>
+              <button type="button" class={capsuleButton()} disabled={busy} onclick={() => prepare(true)}><RefreshCw size={16} strokeWidth={1.75} />{primaryLabel}</button>
             {/if}
             <button
               type="button"
-              class={capsuleButton({ class: "min-w-0 rounded-l-none border-l border-primary-foreground/25 pr-2.5 pl-1.5" })}
+              class={buttonVariants({ variant: "outline", size: "icon" })}
               aria-label="More preparation options"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               disabled={busy}
-              onclick={() => (menuOpen = !menuOpen)}><ChevronDown size={14} strokeWidth={1.75} /></button
+              onclick={() => (menuOpen = !menuOpen)}><Ellipsis size={16} strokeWidth={1.75} /></button
             >
           </span>
           {#if menuOpen}
