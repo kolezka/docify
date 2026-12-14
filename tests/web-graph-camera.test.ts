@@ -159,3 +159,33 @@ test("the default camera sees the whole layout radius", () => {
     expect(Math.abs(s.nx)).toBeLessThan(1);
   }
 });
+
+test("a flick keeps turning, slows with the 320 ms time constant and stops", async () => {
+  const { releaseSpin, stepSpin, trackVelocity, SPIN_MS } = await import("../src/web/lib/graph-camera.ts");
+  let v = { yaw: 0, pitch: 0, t: 0 };
+  for (let t = 16; t <= 64; t += 16) v = trackVelocity(v, 0.08, 0, t);
+  const spin = releaseSpin(v, 70)!;
+  expect(spin.yaw).toBeGreaterThan(0);
+  // One step turns the camera by rate times dt and decays the rate by exp(-dt / SPIN_MS).
+  const c = camera();
+  const next = stepSpin(c, spin, 16);
+  expect(next.camera.yaw).toBeCloseTo(c.yaw + spin.yaw * 16, 9);
+  expect(next.spin!.yaw).toBeCloseTo(spin.yaw * Math.exp(-16 / SPIN_MS), 12);
+  // It comes to rest on its own within a few seconds.
+  let s: typeof spin | null = spin;
+  let elapsed = 0;
+  while (s && elapsed < 10000) {
+    s = stepSpin(c, s, 16).spin;
+    elapsed += 16;
+  }
+  expect(s).toBeNull();
+  expect(elapsed).toBeLessThan(3000);
+});
+
+test("a release that had stopped moving, or moved too slowly, does not spin; a wild flick is capped", async () => {
+  const { releaseSpin } = await import("../src/web/lib/graph-camera.ts");
+  expect(releaseSpin({ yaw: 0.01, pitch: 0, t: 0 }, 120)).toBeNull();
+  expect(releaseSpin({ yaw: 1e-4, pitch: 1e-4, t: 0 }, 10)).toBeNull();
+  expect(releaseSpin(null, 0)).toBeNull();
+  expect(releaseSpin({ yaw: 1, pitch: -1, t: 0 }, 10)).toEqual({ yaw: 0.02, pitch: -0.015 });
+});
