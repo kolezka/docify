@@ -70,7 +70,7 @@ The Graph tab (`views/Graph.svelte`) reads `/api/sources/:id/graph`, built by `g
 
 ## Rules that are easy to break
 
-- Queries never write: no DB change, no file removal, no recovery. They also never fetch sources, download models or call the graph provider. The only exceptions are an embedding server the user configured in `config.json` and, with accounts on, one history row per search in `accounts.sqlite` (never in `docify.sqlite`; a failed write must not fail the search).
+- Queries never write: no DB change, no file removal, no recovery. They also never fetch sources, download models or call the graph provider. The only exceptions are an embedding server the user configured in `config.json`; with accounts on, one history row per search in `accounts.sqlite` (never in `docify.sqlite`; a failed write must not fail the search); and, with `logAgentRequests` on, one entry per MCP tool call in `logs.sqlite`, written after the response through `LogStore.appendAgent` (a failed write is swallowed; with the key off nothing is written).
 - API keys found in the environment do not authorize remote processing or spending. `config.json` holds names of environment variables, never secret values.
 - Readers must never see a mix of generations; keep activation in one transaction.
 - With accounts on, the session cookie travels on its own, so a route that changes anything must not be a GET: only non-GET requests get the content-type and Origin checks. Mark a new `/api` route `member()` only when a member may see everything it returns.

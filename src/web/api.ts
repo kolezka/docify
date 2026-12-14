@@ -25,7 +25,7 @@ import { scopeText } from "../mcp/tools.ts";
 import * as s from "./api-schemas.ts";
 import { launchPrepare } from "./prepare-worker.ts";
 
-const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500 };
+const STATUS_BY_CODE: Record<string, number> = { invalid_input: 400, exists: 409, busy: 409, source_unknown: 404, generation_changed: 409, summary_failed: 502, invalid_summary: 502, user_unknown: 404, key_unknown: 404, rule_unknown: 404, accounts_off: 404, conflict: 409, not_invited: 403, crawl_saved: 409, not_resumable: 409, not_pausable: 409, crawl_unreadable: 500, crawl_damaged: 500, not_indexed: 409, graph_unavailable: 409, snapshot_unavailable: 500, group_unknown: 404 };
 const GRAPH_OPTION = { "0": false, "1": true, auto: "auto" } as const;
 // A store backup is uploaded whole; a real store is around 100 MB before compression.
 export const IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
@@ -138,6 +138,36 @@ export function createApi(deps: ApiDeps) {
   }
   // Set while an import swaps the store files; the database is closed for that moment.
   let importing = false;
+
+  // Group updates: sources wait here and prepare one after another. A source is queued once,
+  // so one shared by two groups prepares once. In memory, like `running`: a restart drops it.
+  type Queued = { id: string; group: string; options: { graph: boolean; force: boolean } };
+  const queue: Queued[] = [];
+  let queueActive: string | null = null;
+  let pumping = false;
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (queue.length) {
+        const next = queue.shift()!;
+        queueActive = next.id;
+        try {
+          docify.requireSource(next.id);
+          await startPrepare(next.id, next.options);
+          await workers.get(next.id)?.catch(() => {});
+        } catch (err) {
+          // Refused when its turn came (started by hand meanwhile, a saved crawl, removed): say so and go on.
+          docify.logs.append(next.id, `Group ${next.group} update skipped this source: ${err instanceof Error ? err.message : err}`, "system", "warn");
+        } finally {
+          queueActive = null;
+        }
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+  const queueView = () => ({ queued: queue.map((q, i) => ({ id: q.id, group: q.group, position: i + 1 })), running: queueActive });
 
   const fail = (err: unknown): Response => {
     if (err instanceof HTTPException) {
@@ -398,14 +428,30 @@ export function createApi(deps: ApiDeps) {
     () => {
       const counts: Record<string, number> = {};
       for (const source of sources(docify)) counts[source.state] = (counts[source.state] ?? 0) + 1;
-      return json({ version: VERSION, home: docify.config.home, project, importing, running: [...running.keys()], sources: counts });
+      return json({ version: VERSION, home: docify.config.home, project, importing, running: [...running.keys()], queued: queue.map((q) => q.id), sources: counts });
     },
   );
   add(
     { method: "get", path: "/api/logs", tags: ["Server"], summary: "Read log lines", description: "Lines in sequence order; pass the returned cursor as `after` to poll for new ones.", request: { query: s.LogsQuery }, responses: { 200: s.json(s.LogPage, "Log lines after the cursor"), ...s.errors(400, 500) } },
     (c) => {
       const q = valid(c, "query", s.LogsQuery);
-      return json(docify.logs.read(q.after ?? 0, q.limit ?? 1000, q.tail ? Number.MAX_SAFE_INTEGER : q.before));
+      return json(docify.logs.read(q.after ?? 0, q.limit ?? 1000, q.tail ? Number.MAX_SAFE_INTEGER : q.before, { source: q.source, level: q.level, q: q.q, kind: q.kind }));
+    },
+  );
+  add(
+    {
+      method: "get",
+      path: "/api/logs/{seq}/response",
+      tags: ["Server"],
+      summary: "Read the response of an agent request",
+      description: "The exact text an MCP tool returned, for a log entry with `hasResponse`. Kept for the newest 500 agent entries, at most 64 KiB each. 404 for any other entry.",
+      request: { params: s.LogSeqParam },
+      responses: { 200: s.json(s.LogResponse, "The response text"), ...s.errors(400, 404, 500) },
+    },
+    (c) => {
+      const stored = docify.logs.readResponse(Number(valid(c, "param", s.LogSeqParam).seq));
+      if (!stored) return json({ error: "no stored response for this log entry", code: "not_found" }, 404);
+      return json(stored);
     },
   );
   add(
@@ -446,6 +492,84 @@ export function createApi(deps: ApiDeps) {
   member(
     { method: "get", path: "/api/groups", tags: ["Sources"], summary: "List source groups", description: "Pass a group name in `groups` to search or scope all its sources.", responses: { 200: s.json(s.Groups, "Groups"), ...s.errors() } },
     () => json(docify.listGroups()),
+  );
+  const groupName = (c: Context) => valid(c, "param", s.GroupParam).name;
+  const membersOf = (name: string) => {
+    const group = docify.listGroups().find((g) => g.name === name.trim().toLowerCase());
+    if (!group) throw new DocifyError("group_unknown", `no source is in group ${name}`);
+    return group;
+  };
+  add(
+    {
+      method: "post",
+      path: "/api/groups/{name}/prepare",
+      tags: ["Operations"],
+      summary: "Update every source of a group",
+      description: "Queues the group's sources to prepare one after another and answers at once with each source's outcome. A source is refused with the code a single prepare would give (busy, crawl_saved, ...). A source queued by an earlier group update is skipped, so a source in two groups prepares once. With `retryFailed`, only sources whose last prepare failed are queued. Follow progress through the source list and `/api/queue`.",
+      request: { params: s.GroupParam, body: s.jsonBody(s.GroupPrepareBody) },
+      responses: { 202: s.json(s.GroupPrepareResult, "Outcome per source"), ...s.errors(400, 404, 415) },
+    },
+    (c) => {
+      const b = valid(c, "json", s.GroupPrepareBody);
+      const group = membersOf(groupName(c));
+      if (importing) throw new DocifyError("busy", "a store import is running");
+      const states = new Map(sources(docify).map((x) => [x.id, x.state]));
+      const outcomes = group.sources.map((id) => {
+        if (b.retryFailed && !["failed", "stale"].includes(states.get(id) ?? "")) return { id, outcome: "skipped" as const, code: "not_failed", error: `${id} did not fail its last prepare` };
+        if (queue.some((q) => q.id === id)) return { id, outcome: "skipped" as const, code: "queued", error: `${id} is already waiting in the queue` };
+        try {
+          if (running.has(id)) throw new DocifyError("busy", `${id} already has a running operation`);
+          docify.assertPreparable(id, {});
+        } catch (err) {
+          if (!(err instanceof DocifyError)) throw err;
+          return { id, outcome: "refused" as const, code: err.code, error: err.message };
+        }
+        queue.push({ id, group: group.name, options: { graph: b.graph, force: b.force } });
+        return { id, outcome: "queued" as const, position: queue.length };
+      });
+      const queued = outcomes.filter((o) => o.outcome === "queued").length;
+      if (queued) docify.logs.append("docify", `Group ${group.name} update queued ${queued} of ${group.sources.length} sources${b.retryFailed ? " (failed only)" : ""}`);
+      void pump();
+      return json({ group: group.name, sources: outcomes }, 202);
+    },
+  );
+  add(
+    { method: "get", path: "/api/queue", tags: ["Operations"], summary: "Read the prepare queue", description: "Sources waiting for a group update, in the order they will prepare.", responses: { 200: s.json(s.QueueView, "Waiting sources"), ...s.errors() } },
+    () => json(queueView()),
+  );
+  add(
+    { method: "delete", path: "/api/queue/{id}", tags: ["Operations"], summary: "Remove a source from the queue", description: "Only a waiting source; a running prepare is stopped with cancel.", request: { params: s.SourceIdParam }, responses: { 200: s.json(s.QueueView, "The queue after the change"), ...s.errors(404, 415) } },
+    (c) => {
+      const id = sourceId(c);
+      const at = queue.findIndex((q) => q.id === id);
+      if (at < 0) return json({ error: `${id} is not waiting in the queue`, code: "not_queued" }, 404);
+      queue.splice(at, 1);
+      return json(queueView());
+    },
+  );
+  add(
+    {
+      method: "post",
+      path: "/api/groups/{name}/rename",
+      tags: ["Sources"],
+      summary: "Rename a group",
+      description: "Renames the group on every member source in one transaction. Renaming onto an existing group merges the two.",
+      request: { params: s.GroupParam, body: s.jsonBody(z.object({ name: z.string() }).strict()) },
+      responses: { 200: s.json(z.object({ name: z.string(), sources: z.array(z.string()) }), "The group after the change"), ...s.errors(400, 404, 415) },
+    },
+    (c) => json(docify.renameGroup(groupName(c), (c.req.valid as (t: string) => { name: string })("json").name)),
+  );
+  add(
+    {
+      method: "delete",
+      path: "/api/groups/{name}",
+      tags: ["Sources"],
+      summary: "Remove a group",
+      description: "Drops the group label from every member source in one transaction. No source is removed.",
+      request: { params: s.GroupParam },
+      responses: { 200: s.json(z.object({ name: z.string(), sources: z.array(z.string()) }), "The former members"), ...s.errors(400, 404, 415) },
+    },
+    (c) => json(docify.removeGroup(groupName(c))),
   );
   member(
     {
@@ -595,9 +719,21 @@ export function createApi(deps: ApiDeps) {
       path: "/api/sources/{id}/documents",
       tags: ["Sources"],
       summary: "List document paths",
-      description: "Paths of the active generation's documents, sorted. Empty when the source is not prepared.",
+      description: "Paths of the active generation's documents, sorted. Empty when the source is not prepared. `documents` adds each one's passage count and `inGraph`: false when the model extracted nothing from it (`stats.graphMissing`), when `graphIgnore` kept it out, and for every document when the generation has no graph (`graphStatus`).",
       request: { params: s.SourceIdParam },
-      responses: { 200: s.json(z.object({ source: z.string(), generation: z.number().nullable(), paths: z.array(z.string()) }), "Document paths"), ...s.errors(404) },
+      responses: {
+        200: s.json(
+          z.object({
+            source: z.string(),
+            generation: z.number().nullable(),
+            graphStatus: z.string().nullable(),
+            paths: z.array(z.string()),
+            documents: z.array(z.object({ path: z.string(), passages: z.number(), inGraph: z.boolean() })),
+          }),
+          "Document paths",
+        ),
+        ...s.errors(404),
+      },
     },
     (c) => {
       const id = sourceId(c);
@@ -605,9 +741,28 @@ export function createApi(deps: ApiDeps) {
         docify.db.transaction(() => {
           const source = docify.requireSource(id);
           const generation = source.active_generation ? docify.getGeneration(source.active_generation) : null;
-          if (!generation || generation.status !== "active") return { source: source.id, generation: null, paths: [] };
-          const rows = docify.db.query<{ path: string }, [number]>("SELECT path FROM documents WHERE generation_id = ? ORDER BY path").all(generation.id);
-          return { source: source.id, generation: generation.id, paths: rows.map((row) => row.path) };
+          if (!generation || generation.status !== "active") return { source: source.id, generation: null, graphStatus: null, paths: [], documents: [] };
+          const rows = docify.db.query<{ path: string; passages: number; nodes: number }, [number]>(
+            `SELECT d.path,
+               (SELECT COUNT(*) FROM passages p WHERE p.document_id = d.id) AS passages,
+               EXISTS (SELECT 1 FROM graph_nodes n WHERE n.generation_id = d.generation_id AND n.document_id = d.id) AS nodes
+             FROM documents d WHERE d.generation_id = ? ORDER BY d.path`,
+          ).all(generation.id);
+          // Every document passed to the graph gets a document node of its own, so a node alone is not
+          // enough: graphMissing names those the model extracted nothing from. graphIgnore documents and a
+          // generation without a graph have no node at all.
+          let missing = new Set<string>();
+          try {
+            const stats = JSON.parse(generation.stats || "{}") as { graphMissing?: unknown };
+            if (Array.isArray(stats.graphMissing)) missing = new Set(stats.graphMissing.filter((p): p is string => typeof p === "string"));
+          } catch {}
+          return {
+            source: source.id,
+            generation: generation.id,
+            graphStatus: generation.graph_status,
+            paths: rows.map((row) => row.path),
+            documents: rows.map((row) => ({ path: row.path, passages: row.passages, inGraph: row.nodes === 1 && !missing.has(row.path) })),
+          };
         })(),
       );
     },
@@ -780,7 +935,7 @@ export function createApi(deps: ApiDeps) {
       responses: { 200: s.json(s.CompressResult, "What was compressed and skipped"), ...s.errors(409, 415) },
     },
     async () => {
-      if (running.size) throw new DocifyError("busy", "wait for running source operations before compressing");
+      if (running.size || queue.length) throw new DocifyError("busy", "wait for running and queued source operations before compressing");
       return json(await compressSnapshots(docify));
     },
   );
@@ -961,7 +1116,7 @@ export function createApi(deps: ApiDeps) {
         const real = existsSync(path) ? realpathSync(path) : resolve(path);
         if (!withinSourceRoots(real, sourceRoots)) throw new DocifyError("invalid_input", `the backup has a local source outside DOCIFY_SOURCE_ROOTS: ${path}`);
       };
-      if (running.size) throw new DocifyError("busy", "wait for running source operations before importing");
+      if (running.size || queue.length) throw new DocifyError("busy", "wait for running and queued source operations before importing");
       importing = true;
       try {
         return json(await importStore(docify, data, { force: q.force === "1", keepConfig: q.keepConfig === "1", checkLocalSource }));
@@ -973,6 +1128,7 @@ export function createApi(deps: ApiDeps) {
 
   return Object.assign(app, { startPrepare, stopWorkers() {
     // Stopping the server is a pause: nothing is discarded, also after an earlier cancel.
+    queue.length = 0;
     for (const id of workers.keys()) {
       discardAfter.delete(id);
       running.get(id)?.abort();

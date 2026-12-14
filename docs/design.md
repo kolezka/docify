@@ -34,6 +34,13 @@ These are design defaults, not choices the user previously made between offline,
   administrators choose. Sign-in asks GitHub for organization membership or verified addresses
   only when the list has such an entry, uses the answer for the match and keeps neither. The
   match is repeated at every sign-in, so access given by an entry ends with it.
+  Amendment 2026-12-14: an administrator may turn on `logAgentRequests` (default off). Then every
+  MCP tool call adds one entry to `logs.sqlite`: the tool, a short summary of its input, the
+  status, the token count and the client, plus the exact response text, redacted like other log
+  lines and cut at 64 KiB. Only the newest 500 entries keep their response; the line stays until
+  the usual 10,000 entry limit drops it. The write happens after the response is sent, a failed
+  write is ignored, and it never touches `docify.sqlite`, snapshots or `config.json`. With the
+  key off, queries write nothing to `logs.sqlite`.
 - Queries run entirely locally and offline once sources, models, and indices are prepared.
   Amendment 2026-11-04: the optional Ollama embedding provider embeds each query on its server.
   With the bundled `docker-compose.yml` that server is on `127.0.0.1`, so queries stay local.

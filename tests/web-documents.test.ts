@@ -13,7 +13,7 @@ test("document paths are authenticated, complete, and restricted to the active g
     const missing = await get("missing");
     expect(missing.status).toBe(404);
     expect((await missing.json()).code).toBe("source_unknown");
-    expect(await (await get(source.id)).json()).toEqual({ source: source.id, generation: null, paths: [] });
+    expect(await (await get(source.id)).json()).toEqual({ source: source.id, generation: null, graphStatus: null, paths: [], documents: [] });
 
     const insertGeneration = docify.db.query<{ id: number }, [string, string]>(
       "INSERT INTO generations (source_id, status, started_at, schema_version) VALUES (?, ?, '2026-01-01', 1) RETURNING id",
@@ -34,7 +34,8 @@ test("document paths are authenticated, complete, and restricted to the active g
     const changes = docify.db.query<{ count: number }, []>("SELECT total_changes() AS count").get()!.count;
     const response = await get(source.id);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ source: source.id, generation: active, paths });
+    // `paths` stays for older clients; `documents` adds counts. These rows have no passages and no graph.
+    expect(await response.json()).toEqual({ source: source.id, generation: active, graphStatus: null, paths, documents: paths.map((path) => ({ path, passages: 0, inGraph: false })) });
     expect(docify.db.query<{ count: number }, []>("SELECT total_changes() AS count").get()!.count).toBe(changes);
   } finally {
     server.stop(true);
