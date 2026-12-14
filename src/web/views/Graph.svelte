@@ -8,7 +8,7 @@
   import { Badge } from "../components/ui/badge/index.ts";
   import * as Select from "../components/ui/select/index.ts";
   import { api, errorText, type GraphView, type SourceInfo } from "../lib/api.ts";
-  import { adjacency, placeLabels as placePills, reach, type Rect } from "../lib/inspector-graph.ts";
+  import { labelBudget, labelCandidates, labelOpacity, placeLabels as placePills, type Box } from "../lib/graph-labels.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { GraphRenderer, type Theme } from "../lib/graph-renderer.ts";
   import { createGraphSearch, isEmptyQuery, matchRanges, parseQuery, type MatchField } from "../lib/graph-search.ts";
@@ -18,8 +18,6 @@
   const STORE_KEY = "docify-graph-source";
   // Legend order; each type also has its own shape in the renderer.
   const NODE_TYPES = ["concept", "document", "code"];
-  const MAX_LABELS = 10;
-  const MAX_HUBS = 6;
   // Widest a node label gets, in CSS pixels: the selection's, then any other.
   const LABEL_MAX_MAIN = 240;
   const LABEL_MAX = 176;
@@ -38,8 +36,11 @@
   let renderError = $state("");
   let selected = $state(-1);
   let showAllLinks = $state(false);
-  let labels = $state<{ index: number; x: number; y: number; w: number; main: boolean }[]>([]);
-  // Overlays the labels must not cover: the legend, the zoom controls.
+  let labels = $state<{ index: number; x: number; y: number; w: number; main: boolean; opacity: number }[]>([]);
+  // The hovered node is named in this tooltip, not a pill; null while nothing is hovered or it is off the canvas.
+  let tip = $state<{ index: number; x: number; y: number } | null>(null);
+  let tipEl = $state<HTMLElement | null>(null);
+  // Overlays the labels must not cover: the legend, the zoom controls, the tooltip.
   let legendEl = $state<HTMLElement | null>(null);
   let zoomEl = $state<HTMLElement | null>(null);
   let showAllMissing = $state(false);
@@ -73,6 +74,14 @@
     }
     return out.sort((a, b) => graph!.nodes[b.other]!.degree - graph!.nodes[a.other]!.degree);
   });
+  const degrees = $derived(graph ? Float32Array.from(graph.nodes, (n) => n.degree) : new Float32Array());
+  // Search matches as a mask for labelCandidates.
+  const hitMask = $derived.by(() => {
+    if (!graph || !searching) return null;
+    const mask = new Uint8Array(graph.nodes.length);
+    for (const h of hits) mask[h.index] = 1;
+    return mask;
+  });
   // The three known types always, then any other type the graph holds (the renderer draws those as documents).
   const typeCounts = $derived.by(() => {
     const counts = new Map<string, number>(NODE_TYPES.map((t) => [t, 0]));
@@ -80,14 +89,16 @@
     return [...counts].filter(([type, count]) => NODE_TYPES.includes(type) || count > 0);
   });
   const missing = $derived(graph?.stats.missingDocuments ?? []);
-  const adj = $derived(graph ? adjacency(graph.nodes.length, graph.edges) : null);
-  const nodeReach = $derived(adj && selected >= 0 ? reach(adj, selected) : null);
-  // Out and in counts from the server when it sends them, otherwise from the edges here.
-  const linkCounts = $derived.by(() => {
-    if (!node || !adj) return null;
-    const n = node as typeof node & { out?: number; in?: number };
-    return { out: typeof n.out === "number" ? n.out : new Set(adj.out[selected]).size, in: typeof n.in === "number" ? n.in : new Set(adj.inc[selected]).size };
+  // Reach comes from the renderer, which skips hidden nodes. Set when the selection, the hidden types or the
+  // renderer change; `renderer` is a plain variable, so this is an effect rather than a derived value.
+  let nodeReach = $state<{ two: number; three: number } | null>(null);
+  $effect(() => {
+    void rendererVersion;
+    void hiddenTypes;
+    nodeReach = selected >= 0 ? (renderer?.reach(selected) ?? null) : null;
   });
+  // Out and in counts as the server reports them on each node.
+  const linkCounts = $derived(node && typeof node.out === "number" && typeof node.in === "number" ? { out: node.out, in: node.in } : null);
   const ungrounded = $derived(graph ? graph.stats.nodes - graph.stats.grounded : 0);
 
   // Search runs in the browser over the graph already loaded; it never calls the server.
@@ -112,15 +123,6 @@
   // A hidden type is left out, so a result never leads to a node that is not drawn.
   const hits = $derived(searcher && graph && searching ? searcher.search(parsed).filter((h) => !hiddenTypes.includes(graph!.nodes[h.index]!.type)) : []);
   const listOpen = $derived(searchFocused && drawn);
-  // Best-connected nodes first, for the labels shown when nothing else asks for one.
-  const hubs = $derived(
-    (graph?.nodes ?? [])
-      .map((n, index) => ({ index, degree: n.degree }))
-      .filter((n) => n.degree > 1)
-      .sort((a, b) => b.degree - a.degree)
-      .slice(0, 40)
-      .map((n) => n.index),
-  );
 
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -138,48 +140,46 @@
     return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
   }
 
-  // Labels, in order of importance: the selection, the hovered node, then the selection's best-connected
-  // neighbours, or the search matches, or the hubs in view. Placement is the adapter's (lib/inspector-graph.ts).
+  // Labels come from graph-labels.ts: which nodes get a pill, where it goes clear of the overlays, and how
+  // strongly it shows. The hovered node gets the tooltip instead of a pill.
   function placeLabels(screen: Float32Array) {
-    if (!graph || !stage) {
+    const r = renderer;
+    if (!graph || !stage || !r) {
       if (labels.length) labels = [];
+      tip = null;
       return;
     }
     const width = stage.clientWidth;
     const height = stage.clientHeight;
-    const inView = (index: number) => !!screen[index * 4 + 3] && screen[index * 4]! >= 0 && screen[index * 4]! <= width && screen[index * 4 + 1]! >= 0 && screen[index * 4 + 1]! <= height;
-    const ids: number[] = [];
-    const add = (index: number) => {
-      if (index >= 0 && !ids.includes(index)) ids.push(index);
-    };
-    add(selected);
-    add(hovered);
-    if (selected >= 0) for (const l of links.slice(0, MAX_LABELS)) add(l.other);
-    else if (searching) for (const h of hits.slice(0, MAX_LABELS)) add(h.index);
-    else {
-      let shown = 0;
-      for (const index of hubs) {
-        if (shown >= MAX_HUBS) break;
-        if (!inView(index)) continue;
-        add(index);
-        shown++;
-      }
-    }
+    const inView = (i: number) => !!screen[i * 4 + 3] && screen[i * 4]! >= 0 && screen[i * 4]! <= width && screen[i * 4 + 1]! >= 0 && screen[i * 4 + 1]! <= height;
+    // The tooltip sits above the hovered node, clear of its shape.
+    tip = hovered >= 0 && inView(hovered) ? { index: hovered, x: screen[hovered * 4]!, y: Math.max(4, screen[hovered * 4 + 1]! - r.nodeRadius(hovered) - 34) } : null;
     const box = stage.getBoundingClientRect();
-    const keepOut: Rect[] = [legendEl, zoomEl]
+    const PAD = 6;
+    const obstacles: Box[] = [legendEl, zoomEl, tip ? tipEl : null]
       .filter((el): el is HTMLElement => !!el)
       .map((el) => {
-        const r = el.getBoundingClientRect();
-        return { x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height };
+        const rect = el.getBoundingClientRect();
+        return [rect.left - box.left - PAD, rect.top - box.top - PAD, rect.right - box.left + PAD, rect.bottom - box.top + PAD];
       });
-    const wishes = ids.filter(inView).map((index) => {
-      const main = index === selected;
+    const hops = r.hops();
+    const ids = labelCandidates({ degree: degrees, inView, radius: (i) => r.nodeRadius(i), fog: (i) => r.fog[i] ?? 0, selected, hovered, hops, highlight: hitMask });
+    const points = ids.map((index) => {
+      const strong = index === selected;
       const text = graph!.nodes[index]!.label;
-      // An estimate of the pill width; the real width is capped in CSS.
-      const w = Math.min(main ? LABEL_MAX_MAIN : LABEL_MAX, text.length * 6.6 + 14);
-      return { index, x: screen[index * 4]!, y: screen[index * 4 + 1]!, r: 6, width: w, height: 20, main };
+      // An estimate of the pill width at 12 px; the real width is capped in CSS at the same maximum.
+      const w = Math.min(strong ? LABEL_MAX_MAIN : LABEL_MAX, Math.ceil(text.length * 6.6 + 14));
+      return { index, x: screen[index * 4]!, y: screen[index * 4 + 1]!, radius: r.nodeRadius(index), width: w, height: 20, strong };
     });
-    labels = placePills(wishes, { width, height }, keepOut).map((p) => ({ index: p.index, x: p.x, y: p.y, w: p.w, main: p.main }));
+    const focused = selected >= 0 || hovered >= 0 || searching;
+    labels = placePills(points, { width, height, obstacles, max: focused ? 30 : labelBudget(width, height) }).map((p) => ({
+      index: p.index,
+      x: p.x,
+      y: p.y,
+      w: p.width,
+      main: p.strong,
+      opacity: labelOpacity(p.strong, r.fog[p.index] ?? 0, hops?.[p.index] ?? 255),
+    }));
   }
 
   function select(index: number, center = true) {
@@ -527,9 +527,22 @@
               class={cn("absolute h-5 truncate rounded-md border bg-card px-1.5 text-[12px] leading-[18px] font-medium text-foreground", l.main ? "border-primary/55 font-semibold" : "border-border")}
               style:left={`${l.x}px`}
               style:top={`${l.y}px`}
-              style:max-width={`${l.main ? LABEL_MAX_MAIN : LABEL_MAX}px`}>{graph.nodes[l.index]?.label}</span
+              style:max-width={`${l.main ? LABEL_MAX_MAIN : LABEL_MAX}px`}
+              style:opacity={l.opacity}>{graph.nodes[l.index]?.label}</span
             >
           {/each}
+          {#if tip}
+            {@const t = graph.nodes[tip.index]}
+            {#if t}
+              <span
+                bind:this={tipEl}
+                class="absolute z-[5] flex h-[26px] max-w-[320px] -translate-x-1/2 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[12px] font-medium whitespace-nowrap shadow-[0_4px_12px_oklch(0_0_0/10%)]"
+                style:left={`${tip.x}px`}
+                style:top={`${tip.y}px`}
+                >{@render shape(t.type, t.grounding === null, 10)}<span class="truncate">{t.label}</span><span class="font-mono text-muted-foreground">{t.degree}</span></span
+              >
+            {/if}
+          {/if}
         </div>
 
         <div bind:this={legendEl} class="absolute bottom-4 left-4 hidden w-[232px] rounded-xl border border-border bg-card p-2 sm:block">

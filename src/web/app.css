@@ -52,12 +52,11 @@
   --switch-off: var(--input);
   --menu-shadow: 0 8px 24px oklch(0 0 0 / 14%);
   --radius: 8px;
-  /* Graph: node types teal, amber and berry, as hex of the oklch values in design-system.md, because
-     graph-renderer.ts keeps only colours a 2D canvas returns as #rrggbb, and it returns oklch unchanged.
-     The canvas and edge ink stay oklch; edges are drawn at 17% alpha. */
-  --hig-node-concept: #009490;
-  --hig-node-document: #c17518;
-  --hig-node-code: #a62d68;
+  /* Graph: node types teal, amber and berry, the canvas (fog and dimming mix towards it, so it is also the
+     panel colour behind the canvas) and the edge ink, drawn at 17% alpha. graph-renderer.ts reads them. */
+  --hig-node-concept: oklch(0.6 0.105 192);
+  --hig-node-document: oklch(0.63 0.135 64);
+  --hig-node-code: oklch(0.5 0.165 355);
   --graph-canvas: oklch(0.985 0.002 286);
   --graph-edge: oklch(0.21 0.006 286);
 }
@@ -86,9 +85,9 @@
   --busy: oklch(0.72 0.14 255);
   --overlay: oklch(0 0 0 / 55%);
   --switch-off: oklch(1 0 0 / 22%);
-  --hig-node-concept: #62d4c8;
-  --hig-node-document: #f1b965;
-  --hig-node-code: #d863a0;
+  --hig-node-concept: oklch(0.8 0.105 186);
+  --hig-node-document: oklch(0.82 0.12 76);
+  --hig-node-code: oklch(0.66 0.16 350);
   --graph-canvas: oklch(0.165 0.005 286);
   --graph-edge: oklch(0.96 0 0);
 }
@@ -118,35 +117,18 @@
     --busy: oklch(0.72 0.14 255);
     --overlay: oklch(0 0 0 / 55%);
     --switch-off: oklch(1 0 0 / 22%);
-    --hig-node-concept: #62d4c8;
-    --hig-node-document: #f1b965;
-    --hig-node-code: #d863a0;
+    --hig-node-concept: oklch(0.8 0.105 186);
+    --hig-node-document: oklch(0.82 0.12 76);
+    --hig-node-code: oklch(0.66 0.16 350);
     --graph-canvas: oklch(0.165 0.005 286);
     --graph-edge: oklch(0.96 0 0);
   }
 }
 
-/* Names graph-renderer.ts still reads, in hex for the same reason as the node colours: edge ink,
-   hover ring (muted foreground), selection ring (primary) and the highlight mark. */
+/* The renderer also reads the selection ring and lit links (--hig-accent-text) and the hover halo (--hig-label2). */
 :root {
-  --hig-label: #18181b;
-  --hig-label2: #62626b;
-  --hig-label3: #8e8e96;
-  --hig-accent-text: #0065d2;
-}
-:root.dark {
-  --hig-label: #f2f2f2;
-  --hig-label2: #a4a4ab;
-  --hig-label3: #6c6c74;
-  --hig-accent-text: #207fe8;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) {
-    --hig-label: #f2f2f2;
-    --hig-label2: #a4a4ab;
-    --hig-label3: #6c6c74;
-    --hig-accent-text: #207fe8;
-  }
+  --hig-label2: var(--muted-foreground);
+  --hig-accent-text: var(--primary);
 }
 
 @theme {
