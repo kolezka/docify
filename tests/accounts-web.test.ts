@@ -121,6 +121,16 @@ async function setup(opts: { publicUrl?: string; admins?: string; allowedHosts?:
   return { base, call, signIn, cookiePair, server, d, mcp, people };
 }
 
+test("the fonts load before sign-in and nothing else under /fonts does", async () => {
+  const { call } = await setup();
+  for (const name of ["geist", "geist-mono"]) {
+    const { status, res } = await call(`/fonts/${name}.woff2`);
+    expect(status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("font/woff2");
+  }
+  expect((await call("/fonts/Geist-Bold.woff2")).status).toBe(404);
+});
+
 test("sign-in starts at GitHub with a state that is also set as a cookie", async () => {
   const { call } = await setup();
   const { status, res } = await call("/auth/github");

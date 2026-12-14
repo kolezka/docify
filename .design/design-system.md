@@ -64,6 +64,7 @@ Graph (from hig-split v11; the product renderer `src/web/lib/graph-renderer.ts` 
 ## Type
 
 - Geist (text) and Geist Mono (ids, passage ids, lines, counts, tokens, code, agent text).
+- Both are the variable woff2 files from the `geist` npm package (exact version in package.json), served by the server at `/fonts/geist.woff2` and `/fonts/geist-mono.woff2` with `font-display: swap`, so the CSP keeps `font-src 'self'`. The system stack (SF Pro, SF Mono, Menlo) is the fallback while they load. Weights in use: 400, 500, 600.
 - Body 14px / 1.45; secondary 13px; meta and kbd 12px (minimum). View title 15px semibold in the toolbar; page heading 20px semibold.
 - Sentence case for labels.
 
