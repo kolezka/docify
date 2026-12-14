@@ -418,7 +418,7 @@
           {/if}
         {:else}
           <div class="px-4 py-16 text-center font-sans" role="row">
-            <div class="font-medium" role="cell">{feedState.loading ? "Loading lines…" : filter.level === "errors" ? "No errors" : filter.level === "warnings" ? "No warnings or errors" : lines.length ? "No matching lines" : "No application logs yet"}</div>
+            <div class="font-medium" role="cell">{feedState.loading ? "Loading lines…" : filter.level === "errors" ? "No errors" : filter.level === "warnings" ? "No warnings or errors" : lines.length || isFiltered(filter) ? "No matching lines" : "No application logs yet"}</div>
             {#if !feedState.loading}
               <p class="mt-1 text-[13px] text-muted-foreground">{isFiltered(filter) ? "Clear the filters to see every line." : "Add or prepare a source to see progress, warnings and Graphify output here. Earlier runs were not recorded."}</p>
               {#if isFiltered(filter)}<button type="button" class={cn(buttonVariants({ variant: "outline" }), "mt-3")} onclick={() => ((textDraft = ""), setFilter({ ...NO_FILTER }))}>Clear Filters</button>{/if}
