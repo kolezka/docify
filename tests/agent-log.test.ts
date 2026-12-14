@@ -203,9 +203,38 @@ test("over HTTP the token's client is recorded and the Logs API returns the fiel
   expect((await response.json()).text).toBe(textOf(r));
   // Filters: level, substring over text and source, and kind.
   expect((await (await get("/api/logs?kind=agent&level=error")).json()).lines).toEqual([]);
+  // A comma list is level IN (...): the Warnings segment asks for warn and error together.
+  d.logs.append("fixture", "a warning", "system", "warn");
+  d.logs.append("fixture", "an error", "system", "error");
+  d.logs.append("fixture", "just info", "system", "info");
+  const levels = async (q: string) => (await (await get(`/api/logs?source=fixture${q}`)).json()).lines.map((l: any) => l.text);
+  expect(await levels("&level=warn,error")).toEqual(["a warning", "an error"]);
+  expect(await levels("&level=warn")).toEqual(["a warning"]);
+  expect(await levels("")).toEqual(["a warning", "an error", "just info"]);
+  for (const bad of ["warn,nope", "warn,", ","]) expect((await get(`/api/logs?level=${bad}`)).status).toBe(400);
   expect((await (await get("/api/logs?q=WALRUS%20TUSKS")).json()).lines.map((l: any) => l.tool)).toEqual(["docs_search"]);
   const otherSeq = (await (await get("/api/logs?kind=other")).json()).lines[0].seq;
   expect((await get(`/api/logs/${otherSeq}/response`)).status).toBe(404);
   expect((await get("/api/logs/0/response")).status).toBe(400);
   expect((await fetch(`${base}/api/logs/${page.lines[0].seq}/response`)).status).toBe(401);
+});
+
+test("with a filter, hasOlder counts only matching lines, and capped still means the buffer dropped lines", async () => {
+  const home = tempDir();
+  const logs = new LogStore(() => newDocify(home).config);
+  cleanup.push(() => logs.close());
+  // Plain lines first, then the matching ones, so the oldest line in the file never matches.
+  logs.append("plain", Array.from({ length: 20 }, (_, i) => `plain ${i}`).join("\n"));
+  for (let i = 0; i < 5; i++) logs.appendAgent({ tool: "docs_read", summary: String(i), status: "ok", tokens: 1, client: null, response: "r", error: false });
+  const all = logs.read(0, 1000, Number.MAX_SAFE_INTEGER, { kind: "agent" });
+  expect([all.lines.length, all.hasOlder]).toEqual([5, false]);
+  // A short page of the matches: the older matches exist, so hasOlder stays true.
+  const tail = logs.read(0, 2, Number.MAX_SAFE_INTEGER, { kind: "agent" });
+  expect([tail.lines.map((l) => l.text.split(" ")[1]), tail.hasOlder]).toEqual([["3:", "4:"], true]);
+  const older = logs.read(0, 3, tail.lines[0]!.seq, { kind: "agent" });
+  expect([older.lines.length, older.hasOlder]).toEqual([3, false]);
+  // No match at all: nothing older either.
+  expect(logs.read(0, 10, Number.MAX_SAFE_INTEGER, { source: "missing" })).toMatchObject({ lines: [], hasOlder: false });
+  // capped stays on the whole buffer: a filtered read from 0 is not capped while seq 1 is still kept.
+  expect(logs.read(0, 10, undefined, { kind: "agent" }).capped).toBe(false);
 });

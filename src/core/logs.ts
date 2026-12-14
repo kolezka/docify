@@ -54,7 +54,7 @@ export function redactLog(text: string, config: DocifyConfig): string {
     .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[REDACTED]@");
 }
 
-export interface LogFilter { source?: string; level?: LogLevel; q?: string; kind?: "agent" | "other" }
+export interface LogFilter { source?: string; level?: LogLevel | LogLevel[]; q?: string; kind?: "agent" | "other" }
 interface StoredRow { seq: number; ts: string; source: string; stream: LogStream; level: LogLevel; text: string; kind?: string | null; detail?: string | null; has_response?: number }
 interface AgentDetail { tool: string; status: string; tokens: number; client: string | null; truncated: boolean }
 
@@ -157,12 +157,19 @@ export class LogStore {
         const where: string[] = [];
         const args: (string | number)[] = [];
         if (filter.source !== undefined) { where.push("source = ?"); args.push(filter.source); }
-        if (filter.level !== undefined) { where.push("level = ?"); args.push(filter.level); }
+        if (filter.level !== undefined) {
+          const levels = [filter.level].flat();
+          where.push(`level IN (${levels.map(() => "?").join(", ")})`);
+          args.push(...levels);
+        }
         if (filter.q !== undefined) { where.push("(instr(lower(text), lower(?)) > 0 OR instr(lower(source), lower(?)) > 0)"); args.push(filter.q, filter.q); }
         if (filter.kind === "agent") where.push(agent ? "kind = 'agent'" : "0");
         else if (filter.kind === "other" && agent) where.push("kind IS NULL");
         const and = where.length ? ` AND ${where.join(" AND ")}` : "";
+        // capped means the buffer dropped lines, so it reads the whole table; hasOlder means more
+        // lines match this filter, so it reads only those.
         const first = db!.query<{ seq: number | null }, []>("SELECT MIN(seq) AS seq FROM logs").get()!.seq;
+        const firstMatch = and ? db!.query<{ seq: number | null }, (string | number)[]>(`SELECT MIN(seq) AS seq FROM logs WHERE 1 = 1${and}`).get(...args)!.seq : first;
         const rows = before !== undefined
           ? db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq < ?${and} ORDER BY seq DESC LIMIT ?`).all(before, ...args, limit).reverse()
           : db!.query<StoredRow, (string | number)[]>(`${select} WHERE seq > ?${and} ORDER BY seq LIMIT ?`).all(after, ...args, limit);
@@ -173,7 +180,7 @@ export class LogStore {
           }
           return entryOf(row);
         });
-        return { lines, cursor: lines.at(-1)?.seq ?? after, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: !!lines.length && first !== null && first < lines[0]!.seq }) };
+        return { lines, cursor: lines.at(-1)?.seq ?? after, capped: before === undefined && first !== null && first > after + 1, ...(before !== undefined && { hasOlder: !!lines.length && firstMatch !== null && firstMatch < lines[0]!.seq }) };
       })();
     } catch {
       throw new LogReadError("Application log history could not be read. Check logs.sqlite and store permissions.");
