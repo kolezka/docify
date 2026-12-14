@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, ChevronsUpDown, CircleUser, Copy, Download, Ellipsis, Link2, ListFilter, LogOut, Logs, Network, Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Tag, Trash2, Users, X } from "@lucide/svelte";
+  import { ChevronDown, ChevronRight, ChevronsUpDown, CircleUser, Copy, Download, Ellipsis, Link2, ListFilter, LogOut, Logs, Network, Pause, Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Tag, Trash2, Users, X } from "@lucide/svelte";
   import * as DropdownMenu from "./ui/dropdown-menu/index.ts";
   import { Segmented } from "./ui/tabs/index.ts";
   import { Switch } from "./ui/switch/index.ts";
@@ -14,10 +14,10 @@
   import { users } from "../lib/users.svelte.ts";
   import { toast } from "../lib/toast.svelte.ts";
   import { applyTheme, loadTheme, type ThemeChoice } from "../lib/theme.ts";
-  import { cancelSource, dequeueSource, exportSource, prepareSource, removeGroup, removeSource, renameGroup } from "../lib/source-actions.ts";
+  import { cancelSource, dequeueSource, exportSource, pauseSource, prepareSource, removeGroup, removeSource, renameGroup } from "../lib/source-actions.ts";
   import { queue } from "../lib/queue.svelte.ts";
   import { throttle } from "../lib/queue-poll.ts";
-  import { cancelMessage, cancelNeedsConfirm } from "../lib/saved-crawl.ts";
+  import { cancelMessage, cancelNeedsConfirm, canPause } from "../lib/saved-crawl.ts";
   import { rowDetail, rowStatus, STATUS_DOT, primaryActionLabel } from "../lib/source-row.ts";
   import { groupSummary, loadCollapsed, loadView, otherGroups, pickSelectedRow, saveCollapsed, saveView, viewSections, type GroupBy, type ViewSection } from "../lib/sidebar-groups.ts";
   import { buttonVariants, cn, input, kbd } from "../lib/ui.ts";
@@ -168,6 +168,8 @@
     >
     <DropdownMenu.Content align="start" class="w-[232px]">
       {#if s.status === "preparing"}
+        <!-- As in the page header: Pause keeps the pages fetched so far, Cancel discards them after asking. -->
+        {#if canPause(s)}<DropdownMenu.Item onSelect={() => act(`Pausing ${s.id}`, () => pauseSource(s.id))}><Pause size={16} strokeWidth={1.75} class="text-muted-foreground" />Pause</DropdownMenu.Item>{/if}
         <DropdownMenu.Item onSelect={() => (cancelNeedsConfirm(s) ? ((confirmCancelId = s.id), (confirmCancelOpen = true)) : cancel(s.id))}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Cancel</DropdownMenu.Item>
       {:else if s.status === "waiting"}
         <DropdownMenu.Item onSelect={() => act(`Removed ${s.id} from the queue`, async () => { await dequeueSource(s.id); await queue.refresh(); })}><X size={16} strokeWidth={1.75} class="text-muted-foreground" />Remove from Queue</DropdownMenu.Item>

@@ -132,7 +132,7 @@ describe("groups", () => {
 
   test("the plan skips a member with a held saved crawl, as the server refuses it with crawl_saved", () => {
     const held = source("docs", ["web"], { savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
-    expect(groupPlan([held], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: has saved pages, continue or start over on its page"]]);
+    expect(groupPlan([held], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: has saved pages, Continue or Start Over on its page"]]);
     const failedHeld = source("docs", ["web"], { state: "failed", savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
     expect(groupPlan([failedHeld], "web", true).map((p) => p.run)).toEqual([false]);
     // Saved pages not held (a failed crawl) do not block a plain prepare.
@@ -319,4 +319,24 @@ test("a crawl_saved refusal in the group dialog names the page's actions, not CL
   // Other refusals keep the server's words.
   const [busy] = parseGroupOutcome({ group: "batch", sources: [{ id: "b", outcome: "refused", code: "busy", error: "b already has a running operation" }] })!;
   expect(busy!.message).toBe("b already has a running operation");
+});
+
+// The server sets no progress text while a crawl collects, so the sidebar said "collect starting" for the
+// whole crawl. The saved crawl summary counts the pages kept so far; the row shows that count.
+test("a running crawl's sidebar row counts the pages fetched so far", async () => {
+  const { rowDetail } = await import("../src/web/lib/source-row.ts");
+  const latest = { id: 2, status: "staging", phase: "collect", progress: null, error: null, startedAt: "", finishedAt: null };
+  const row = (savedCrawl: unknown) => ({ state: "preparing", latest, savedCrawl, activeGeneration: null }) as any;
+  expect(rowDetail(row({ status: "ok", held: true, pages: 13, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 13 pages");
+  expect(rowDetail(row({ status: "ok", held: true, pages: 1, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 1 page");
+  // Before the first page is kept there is no summary yet.
+  expect(rowDetail(row(null)).text).toBe("collect starting");
+});
+
+// The skip reason points at the page's buttons, so it names them as they are labelled there.
+test("the group plan names the Continue and Start Over buttons for a paused member", async () => {
+  const { groupPlan } = await import("../src/web/lib/groups.ts");
+  const paused = { id: "beta@unknown", kind: "url", state: "failed", groups: ["batch"], latest: null, activeGeneration: null, savedCrawl: { status: "ok", held: true, pages: 13, startedAt: "2026-12-14T17:24:22.174Z" } } as any;
+  const [row] = groupPlan([paused], "batch", false);
+  expect(row!.text).toBe("Skipped: has saved pages, Continue or Start Over on its page");
 });
