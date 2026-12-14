@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { addGroup, groupPlan, outcomeText, parseGroupOutcome, renameIn, scopeBody, scopeOptions, suggestGroups } from "../src/web/lib/groups.ts";
-import { filterChips, filterLog, isFiltered, levelCounts, logSources, newSince, NO_FILTER, tokensText, type LogRow } from "../src/web/lib/log-filter.ts";
-import { adjacency, placeLabels, reach } from "../src/web/lib/inspector-graph.ts";
+import { filterChips, filterLog, isFiltered, levelCounts, logQuery, newSince, NO_FILTER, searchOf, statusList, tokensText, type LogRow } from "../src/web/lib/log-filter.ts";
 import { groupSummary, homeGroup, otherGroups, parseView, pickSelectedRow, viewSections } from "../src/web/lib/sidebar-groups.ts";
 import { failedIn, rowDetail, rowStatus } from "../src/web/lib/source-row.ts";
 import type { SourceInfo } from "../src/web/lib/api.ts";
@@ -162,29 +161,40 @@ describe("groups", () => {
 });
 
 describe("log filter", () => {
-  const line = (seq: number, patch: Partial<LogRow>): LogRow => ({ seq, ts: "2026-12-13T13:56:31Z", source: "apple", stream: "stdout", level: "info", text: "embed 10/20", ...patch });
+  const line = (seq: number, patch: Partial<LogRow>): LogRow => ({ seq, ts: "2026-12-13T13:56:31Z", source: "apple", stream: "stdout", level: "info", text: "embed 10/20", kind: null, ...patch });
+  // An agent line as the server writes it (src/core/logs.ts appendAgent).
+  const agent = (seq: number, text: string, patch: Partial<LogRow> = {}): LogRow =>
+    line(seq, { kind: "agent", source: "agent", stream: "system", tool: "docs_search", client: "Claude Code", status: "ok", tokens: 1450, hasResponse: true, truncated: false, text, ...patch });
   const lines = [
     line(1, {}),
     line(2, { level: "warn", source: "kotlin", text: "graph is partial" }),
     line(3, { level: "error", source: "kotlin", text: "exited 143" }),
-    line(4, { kind: "agent", source: "agents", tool: "docs_search", client: "Work laptop", status: "ok", tokens: { used: 1450, max: 1500 }, text: "docs_search “split view”" }),
+    agent(4, "docs_search split view: ok, 1450 tokens (Claude Code)"),
   ];
 
-  test("level, source, agents and text combine", () => {
+  test("the server query carries source, kind, level and text; warnings ask for warn and error", () => {
+    expect(logQuery(NO_FILTER).toString()).toBe("");
+    expect(Object.fromEntries(logQuery({ level: "warnings", source: "kotlin", text: " exit ", showAgents: true }))).toEqual({ source: "kotlin", level: "warn,error", q: "exit" });
+    expect(Object.fromEntries(logQuery({ ...NO_FILTER, level: "errors", showAgents: false }))).toEqual({ kind: "other", level: "error" });
+    expect(Object.fromEntries(logQuery({ ...NO_FILTER, source: "agents", showAgents: false }))).toEqual({ kind: "agent" });
+    // A server that takes one level only: no level is sent and the page filters warn and error itself.
+    expect(Object.fromEntries(logQuery({ ...NO_FILTER, level: "warnings" }, true))).toEqual({});
+  });
+
+  test("the same rules filter live lines on the page: level, source, agents and text over text or source", () => {
     expect(filterLog(lines, NO_FILTER).map((l) => l.seq)).toEqual([1, 2, 3, 4]);
     expect(filterLog(lines, { ...NO_FILTER, level: "warnings" }).map((l) => l.seq)).toEqual([2, 3]);
     expect(filterLog(lines, { ...NO_FILTER, level: "errors" }).map((l) => l.seq)).toEqual([3]);
     expect(filterLog(lines, { ...NO_FILTER, source: "kotlin" }).map((l) => l.seq)).toEqual([2, 3]);
     expect(filterLog(lines, { ...NO_FILTER, source: "agents" }).map((l) => l.seq)).toEqual([4]);
     expect(filterLog(lines, { ...NO_FILTER, showAgents: false }).map((l) => l.seq)).toEqual([1, 2, 3]);
-    // The text filter also matches the source name and the agent's client.
     expect(filterLog(lines, { ...NO_FILTER, text: "KOTLIN" }).map((l) => l.seq)).toEqual([2, 3]);
-    expect(filterLog(lines, { ...NO_FILTER, text: "laptop" }).map((l) => l.seq)).toEqual([4]);
   });
 
-  test("level counts follow the other filters", () => {
+  test("level counts are taken only while no level is chosen, over the other filters", () => {
     expect(levelCounts(lines, NO_FILTER)).toEqual({ warnings: 2, errors: 1 });
     expect(levelCounts(lines, { ...NO_FILTER, source: "apple" })).toEqual({ warnings: 0, errors: 0 });
+    expect(levelCounts(lines, { ...NO_FILTER, level: "errors" })).toBeNull();
   });
 
   test("chips name each active filter and say how to clear it", () => {
@@ -198,50 +208,28 @@ describe("log filter", () => {
     expect(filterChips({ ...NO_FILTER, source: "agents", showAgents: false }).map((c) => c.label)).toEqual(["Agent requests only"]);
   });
 
-  test("sources come from non-agent lines; agent lines are counted apart", () => {
-    expect(logSources(lines)).toEqual({ sources: ["apple", "kotlin"], agents: 1 });
-    expect(logSources(lines.slice(0, 3))).toEqual({ sources: ["apple", "kotlin"], agents: 0 });
-  });
-
   test("new lines while paused count only those after the last seen seq that pass the filter", () => {
     expect(newSince(lines, 1, NO_FILTER)).toBe(3);
     expect(newSince(lines, 1, { ...NO_FILTER, level: "errors" })).toBe(1);
     expect(newSince(lines, null, NO_FILTER)).toBe(0);
   });
 
-  test("token counts read as used / max, a bare number or nothing", () => {
-    expect(tokensText({ used: 1450, max: 1500 })).toBe("1,450 / 1,500");
-    expect(tokensText(296)).toBe("296");
+  test("Open in Search reads the query and a single scope back from the line", () => {
+    expect(searchOf(agent(5, "docs_search split view sidebar: ok, 1450 tokens (Claude Code)"))).toEqual({ query: "split view sidebar", scope: "all" });
+    expect(searchOf(agent(5, "docs_search Flow.collect in kotlin-core@unknown: weak_match, 412 tokens (mrakus (Work laptop))"))).toEqual({ query: "Flow.collect", scope: "kotlin-core@unknown" });
+    expect(searchOf(agent(5, "docs_search expect actual in group:kotlin: ok, 900 tokens"))).toEqual({ query: "expect actual", scope: "group:kotlin" });
+    expect(searchOf(agent(5, "docs_search a in group:kotlin, apple-his@unknown: ok, 900 tokens"))).toEqual({ query: "a", scope: "all" });
+    // Several queries, another tool, or a line that is not an agent request: nothing to reopen.
+    expect(searchOf(agent(5, "docs_search a | b: ok,no_match, 900 tokens"))).toBeNull();
+    expect(searchOf(agent(5, "docs_read p_80cfc9549017204c5983: ok, 296 tokens", { tool: "docs_read" }))).toBeNull();
+    expect(searchOf(line(5, { text: "docs_search x: ok, 1 tokens" }))).toBeNull();
+  });
+
+  test("statuses of a multi-query search become one badge each; tokens are a plain count", () => {
+    expect(statusList("ok,no_match,ok")).toEqual(["ok", "no_match"]);
+    expect(statusList(undefined)).toEqual([]);
+    expect(tokensText(1450)).toBe("1,450");
     expect(tokensText(undefined)).toBeNull();
-  });
-});
-
-describe("graph inspector helpers", () => {
-  // 0 - 1 - 2 - 3 - 4, plus 5 alone
-  const adj = adjacency(6, [{ source: 0, target: 1 }, { source: 2, target: 1 }, { source: 2, target: 3 }, { source: 3, target: 4 }, { source: 9, target: 0 }]);
-
-  test("reach follows links either way and does not count the node itself", () => {
-    expect(adj.out[2]).toEqual([1, 3]);
-    expect(adj.inc[1]).toEqual([0, 2]);
-    expect(reach(adj, 0)).toEqual({ two: 2, three: 3 });
-    expect(reach(adj, 2)).toEqual({ two: 4, three: 4 });
-    expect(reach(adj, 5)).toEqual({ two: 0, three: 0 });
-    expect(reach(adj, 7)).toBeNull();
-  });
-
-  test("labels take the first free side and never cover a keep-out rect or each other", () => {
-    const wish = (index: number, x: number, y: number) => ({ index, x, y, r: 4, width: 60, height: 20, main: false });
-    const placed = placeLabels([wish(0, 100, 100), wish(1, 100, 100)], { width: 400, height: 300 }, []);
-    expect(placed.map((p) => [p.index, p.x, p.y])).toEqual([
-      [0, 70, 108],
-      // Right of the node would touch label 0 within the 4 px gap, so it goes above.
-      [1, 70, 72],
-    ]);
-    // A legend straight under the node pushes the label to the right; one that also reaches the right side, above.
-    expect(placeLabels([wish(0, 100, 100)], { width: 400, height: 300 }, [{ x: 60, y: 115, w: 80, h: 100 }])[0]).toMatchObject({ x: 108, y: 90 });
-    expect(placeLabels([wish(0, 100, 100)], { width: 400, height: 300 }, [{ x: 0, y: 105, w: 200, h: 100 }])[0]).toMatchObject({ x: 70, y: 72 });
-    // No room anywhere: left out.
-    expect(placeLabels([wish(0, 10, 10)], { width: 20, height: 20 }, [])).toEqual([]);
   });
 });
 

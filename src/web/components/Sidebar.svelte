@@ -42,10 +42,16 @@
 
   type Row = SourceInfo & { status: ReturnType<typeof rowStatus> };
   const rows = $derived<Row[]>((sources.list ?? []).map((s) => ({ ...s, status: rowStatus(s, !!queue.entry(s.id)) })));
-  // The queue changes with the source list (a group update starts, a member finishes), so it is read again then.
+  // The queue is read again when the source list changes, and every 5 s while anything waits: the live
+  // channel carries source rows but not queue changes.
   $effect(() => {
     void sources.list;
     void queue.refresh();
+  });
+  $effect(() => {
+    if (!queue.view?.queued.length) return;
+    const timer = setInterval(() => void queue.refresh(), 5000);
+    return () => clearInterval(timer);
   });
   const sections = $derived(viewSections(rows, view.groupBy, view.showOnce));
   const selectedId = $derived(nav.shown === "source" ? nav.sourceId : null);
