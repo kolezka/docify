@@ -132,7 +132,7 @@ describe("groups", () => {
 
   test("the plan skips a member with a held saved crawl, as the server refuses it with crawl_saved", () => {
     const held = source("docs", ["web"], { savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
-    expect(groupPlan([held], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: has saved pages, continue or start over on its page"]]);
+    expect(groupPlan([held], "web", false).map((p) => [p.run, p.text])).toEqual([[false, "Skipped: has saved pages, Continue or Start Over on its page"]]);
     const failedHeld = source("docs", ["web"], { state: "failed", savedCrawl: { status: "ok", held: true, pages: 40, startedAt: "2026-12-13T10:00:00Z" } });
     expect(groupPlan([failedHeld], "web", true).map((p) => p.run)).toEqual([false]);
     // Saved pages not held (a failed crawl) do not block a plain prepare.
@@ -331,4 +331,12 @@ test("a running crawl's sidebar row counts the pages fetched so far", async () =
   expect(rowDetail(row({ status: "ok", held: true, pages: 1, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 1 page fetched");
   // Before the first page is kept there is no summary yet.
   expect(rowDetail(row(null)).text).toBe("collect starting");
+});
+
+// The skip reason points at the page's buttons, so it names them as they are labelled there.
+test("the group plan names the Continue and Start Over buttons for a paused member", async () => {
+  const { groupPlan } = await import("../src/web/lib/groups.ts");
+  const paused = { id: "beta@unknown", kind: "url", state: "failed", groups: ["batch"], latest: null, activeGeneration: null, savedCrawl: { status: "ok", held: true, pages: 13, startedAt: "2026-12-14T17:24:22.174Z" } } as any;
+  const [row] = groupPlan([paused], "batch", false);
+  expect(row!.text).toBe("Skipped: has saved pages, Continue or Start Over on its page");
 });

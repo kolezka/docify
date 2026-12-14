@@ -72,7 +72,7 @@ export function groupPlan(list: SourceInfo[], group: string, failedOnly: boolean
       // Same order as the group prepare route and savedCrawlDecision: an unreadable summary (crawl_unreadable), then
       // held pages (crawl_saved), whatever the last prepare did.
       if (s.savedCrawl?.status === "unreadable") return { id: s.id, run: false, text: "Skipped: saved pages cannot be read, see its page", tone: "bad", also };
-      if (st === "paused") return { id: s.id, run: false, text: "Skipped: has saved pages, continue or start over on its page", tone: "muted", also };
+      if (st === "paused") return { id: s.id, run: false, text: "Skipped: has saved pages, Continue or Start Over on its page", tone: "muted", also };
       if (st === "failed") return { id: s.id, run: true, text: "Will prepare · failed last time", tone: "bad", also };
       if (st === "stale") return { id: s.id, run: true, text: "Will prepare · last update stopped", tone: "warn", also };
       return { id: s.id, run: true, text: "Will prepare", tone: "plain", also };
