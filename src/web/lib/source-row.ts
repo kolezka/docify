@@ -11,7 +11,7 @@ type Row = Pick<SourceInfo, "state" | "savedCrawl" | "latest" | "activeGeneratio
 export function progressLine(s: Pick<SourceInfo, "latest" | "savedCrawl">): string {
   const phase = s.latest?.phase ?? "";
   if (s.latest?.progress) return [phase, s.latest.progress].filter(Boolean).join(" ");
-  if (phase === "collect" && s.savedCrawl?.status === "ok") return `collect · ${pagesText(s.savedCrawl.pages)} fetched`;
+  if (phase === "collect" && s.savedCrawl?.status === "ok") return `collect · ${pagesText(s.savedCrawl.pages)}`;
   return phase ? `${phase} starting` : "Starting";
 }
 

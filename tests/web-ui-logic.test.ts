@@ -327,8 +327,8 @@ test("a running crawl's sidebar row counts the pages fetched so far", async () =
   const { rowDetail } = await import("../src/web/lib/source-row.ts");
   const latest = { id: 2, status: "staging", phase: "collect", progress: null, error: null, startedAt: "", finishedAt: null };
   const row = (savedCrawl: unknown) => ({ state: "preparing", latest, savedCrawl, activeGeneration: null }) as any;
-  expect(rowDetail(row({ status: "ok", held: true, pages: 13, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 13 pages fetched");
-  expect(rowDetail(row({ status: "ok", held: true, pages: 1, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 1 page fetched");
+  expect(rowDetail(row({ status: "ok", held: true, pages: 13, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 13 pages");
+  expect(rowDetail(row({ status: "ok", held: true, pages: 1, startedAt: "2026-12-14T17:24:22.174Z" })).text).toBe("collect · 1 page");
   // Before the first page is kept there is no summary yet.
   expect(rowDetail(row(null)).text).toBe("collect starting");
 });
