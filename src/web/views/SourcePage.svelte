@@ -153,7 +153,7 @@
   const status = $derived(s ? rowStatus(s, waiting) : null);
 
   // Generations for the inspector; GET /api/sources/{id}/generations is an admin route, so members see none.
-  type Generation = { id: number; status: string; startedAt: string; finishedAt: string | null; downloadedAt: string | null; error: string | null; phase: string | null; progress: string | null; stats: Record<string, unknown> };
+  type Generation = { id: number; status: string; startedAt: string; finishedAt: string | null; downloadedAt: string | null; error: string | null; phase: string | null; progress: string | null; stats: Record<string, unknown> | null; statsError: "unreadable" | null };
   let generations = $state<Generation[] | null>(null);
   let generationsError = $state("");
   const genKey = $derived(s ? `${s.id}:${s.activeGeneration?.id ?? ""}:${s.latest?.id ?? ""}:${s.latest?.status ?? ""}` : "");
@@ -997,8 +997,8 @@
           {:else}
             <ol class="flex flex-col gap-2">
               {#each generations as gen (gen.id)}
-                {@const docsN = typeof gen.stats.documents === "number" ? gen.stats.documents : null}
-                {@const passagesN = typeof gen.stats.passages === "number" ? gen.stats.passages : null}
+                {@const docsN = typeof gen.stats?.documents === "number" ? gen.stats.documents : null}
+                {@const passagesN = typeof gen.stats?.passages === "number" ? gen.stats.passages : null}
                 <li class="rounded-lg border border-border bg-card p-2.5">
                   <div class="flex items-center gap-2">
                     <span class="font-mono text-[13px] font-medium">#{gen.id}</span>
@@ -1008,6 +1008,7 @@
                   <p class="mt-1 text-[12px] break-words text-muted-foreground">
                     {#if gen.status === "staging"}{[gen.phase, gen.progress].filter(Boolean).join(" ") || "starting"}
                     {:else if gen.status === "failed"}{gen.error ? gen.error.split("\n")[0] : "Failed"}{#if s.graphRetry?.generation === gen.id}; kept for Retry Graph Only{/if}
+                    {:else if gen.statsError}<span class="text-bad">Stats unreadable</span>
                     {:else if docsN !== null && passagesN !== null}{nf(docsN)} documents · {nf(passagesN)} passages
                     {:else}{gen.status === "superseded" ? "Old passage ids still read" : ""}{/if}
                   </p>

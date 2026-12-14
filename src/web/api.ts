@@ -686,7 +686,7 @@ export function createApi(deps: ApiDeps) {
       path: "/api/sources/{id}/generations",
       tags: ["Sources"],
       summary: "List generations",
-      description: "Every kept generation, newest first. A staging generation whose writer died reads as failed, as after recovery.",
+      description: "Every kept generation, newest first. A staging generation whose writer died reads as failed, as after recovery. A generation whose stored stats are not a JSON object has `stats: null` and `statsError: \"unreadable\"`; the other rows are unaffected.",
       request: { params: s.SourceIdParam },
       responses: { 200: s.json(z.object({ source: z.string(), activeGeneration: z.number().nullable(), generations: z.array(s.Generation) }), "Generations"), ...s.errors(404) },
     },
@@ -697,9 +697,11 @@ export function createApi(deps: ApiDeps) {
           const source = docify.requireSource(id);
           const generations = docify.generations(id).map((row) => {
             const gen = effectiveGeneration(row, source);
-            let stats: Record<string, unknown> = {};
+            // One damaged row must not hide the others, nor read as a generation with no counts.
+            let stats: Record<string, unknown> | null = null;
             try {
-              stats = JSON.parse(gen.stats || "{}");
+              const parsed: unknown = JSON.parse(gen.stats);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stats = parsed as Record<string, unknown>;
             } catch {}
             return {
               id: gen.id,
@@ -715,6 +717,7 @@ export function createApi(deps: ApiDeps) {
               embeddingDims: gen.embedding_dims,
               graphStatus: gen.graph_status,
               stats,
+              statsError: stats ? null : ("unreadable" as const),
             };
           });
           return { source: id, activeGeneration: source.active_generation ?? null, generations };
