@@ -1,17 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Check, Copy, RefreshCw, X } from "@lucide/svelte";
+  import { Check, Copy, KeyRound, RefreshCw, X } from "@lucide/svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
-  import Group from "../components/Group.svelte";
-  import Row from "../components/Row.svelte";
-  import Sheet from "../components/Sheet.svelte";
-  import StatusIcon from "../components/StatusIcon.svelte";
-  import Toolbar from "../components/Toolbar.svelte";
+  import ViewToolbar from "../components/ViewToolbar.svelte";
+  import { Alert } from "../components/ui/alert/index.ts";
+  import * as Dialog from "../components/ui/dialog/index.ts";
   import { account } from "../lib/account.svelte.ts";
   import { connectCommand, keyDetail, queryDetail, type KeyInfo } from "../lib/account.ts";
   import { api, errorText } from "../lib/api.ts";
   import { session } from "../lib/session.svelte.ts";
-  import { button, capsule, capsuleButton, footnote, input, notice, panel, row, textArea } from "../lib/ui.ts";
+  import { button, buttonVariants, card, cn, footnote, input, sectionHint, textArea } from "../lib/ui.ts";
 
   // A person's own corner: keys for their agents and what they searched for. Nobody else sees either.
   let busy = $state(false);
@@ -88,141 +86,126 @@
     if (key) run(() => api(`/api/me/keys/${key.id}`, { method: "DELETE", body: {} }));
   }
 
+  const initials = (login: string) => login.replace(/[^a-z0-9]/gi, "").slice(0, 2).toUpperCase() || "?";
+  let copiedAddress = $state(false);
+  async function copyAddress() {
+    try {
+      await navigator.clipboard.writeText(address);
+      copiedAddress = true;
+      setTimeout(() => (copiedAddress = false), 1500);
+    } catch {
+      error = "Could not copy. Select the address and copy it by hand.";
+    }
+  }
   const who = $derived(session.user ? (session.user.name ? `${session.user.login} (${session.user.name})` : session.user.login) : "");
 </script>
 
-<Toolbar>
-  <span class="flex-1"></span>
-  <span class={capsule()}>
-    <button type="button" class={capsuleButton({ class: "px-0" })} aria-label="Refresh" title="Refresh" disabled={busy} onclick={() => run(async () => {})}><RefreshCw size={14} /></button>
-  </span>
-</Toolbar>
+<ViewToolbar title="Account">
+  {#snippet trailing()}
+    <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} aria-label="Refresh" title="Refresh" disabled={busy} onclick={() => run(async () => {})}><RefreshCw size={16} strokeWidth={1.75} /></button>
+  {/snippet}
+</ViewToolbar>
 
 <div class="min-h-0 flex-1 overflow-y-auto">
-  <div class="mx-auto max-w-[720px] px-8 pt-2 pb-10">
-    <h1 class="text-[26px] leading-8 font-bold">Account</h1>
-    <p class="mt-2 text-[13px] leading-[18px] text-label2">
-      Signed in as {who}, {session.user?.role === "admin" ? "administrator" : "member"}. Your keys and searches are visible only to you.
-    </p>
+  <div class="mx-auto max-w-[760px] px-8 pt-6 pb-12 max-sm:px-4">
+    <div class="flex items-center gap-3">
+      <span class="grid size-12 shrink-0 place-items-center rounded-full bg-muted text-[15px] font-medium" aria-hidden="true">{initials(session.user?.login ?? "")}</span>
+      <div>
+        <p class="text-[17px] font-semibold">{who}</p>
+        <p class="text-[14px] text-muted-foreground">Signed in as {session.user?.login}, {session.user?.role === "admin" ? "administrator" : "member"}. Your keys and searches are visible only to you.</p>
+      </div>
+    </div>
 
     {#if error || account.error}
-      <div class={notice({ tone: "bad", class: "mt-4" })} role="alert">
-        <StatusIcon tone="bad" class="mt-0.5" />
-        <span class="min-w-0 flex-1 break-words">{error || account.error}</span>
-        {#if error}<button type="button" class="shrink-0 rounded text-bad-text" aria-label="Dismiss" onclick={() => (error = "")}><X size={14} /></button>{/if}
-      </div>
+      <Alert tone="bad" class="mt-4">
+        {error || account.error}
+        {#snippet action()}{#if error}<button type="button" class="shrink-0 rounded text-muted-foreground hover:text-foreground" aria-label="Dismiss" onclick={() => (error = "")}><X size={16} strokeWidth={1.75} /></button>{/if}{/snippet}
+      </Alert>
     {/if}
 
     {#if account.keys === null || account.queries === null}
-      {#if !account.error}<p class="mt-6 text-[13px] text-label2">Loading your account…</p>{/if}
+      {#if !account.error}<p class="mt-6 text-[13px] text-muted-foreground" role="status">Loading your account…</p>{/if}
     {:else}
-      <Group title="MCP keys" hint={`A key lets an agent such as Claude Code search these docs as you. Up to ${account.maxKeys} keys; revoke one you no longer use.`}>
-        <Row label="Address" sub="Agents connect here with a key">
-          <code class="ml-auto min-w-0 font-mono text-[12px] break-all text-label select-all">{address}</code>
-        </Row>
-        {#each account.keys as key (key.id)}
-          <Row label={key.name} sub={keyDetail(key)} class="flex-wrap [&>div:first-child]:min-w-40">
-            <button type="button" class={button({ intent: "danger", size: "xs", class: "ml-auto" })} disabled={busy} onclick={() => askRevoke(key)}>Revoke…</button>
-          </Row>
-        {:else}
-          <p class={row({ class: "text-[13px] text-label2" })}>No keys yet.</p>
-        {/each}
-        {#snippet footer()}
-          <div class="mt-2.5 flex justify-end">
+      <section class="mt-8">
+        <h2 class="mb-2 px-1 text-[15px] font-semibold">MCP keys</h2>
+        <div class={card}>
+          <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+            <div class="min-w-40 flex-1"><p class="font-medium">Address</p><p class="text-[12px] text-muted-foreground">Agents connect here with a key</p></div>
+            <code class="font-mono text-[12px] break-all select-all">{address}</code>
+            <button type="button" class={button({ size: "xs" })} onclick={copyAddress}>{#if copiedAddress}<Check size={16} strokeWidth={1.75} />Copied{:else}<Copy size={16} strokeWidth={1.75} />Copy{/if}</button>
+          </div>
+          {#each account.keys as key (key.id)}
+            <div class="flex flex-wrap items-center gap-3 border-t border-border px-4 py-3">
+              <KeyRound size={16} strokeWidth={1.75} class="text-muted-foreground" aria-hidden="true" />
+              <div class="min-w-40 flex-1"><p class="font-medium">{key.name}</p><p class="font-mono text-[12px] text-muted-foreground">{keyDetail(key)}</p></div>
+              <button type="button" class={button({ intent: "danger", size: "xs" })} disabled={busy} onclick={() => askRevoke(key)}>Revoke…</button>
+            </div>
+          {:else}
+            <p class="border-t border-border px-4 py-3 text-[13px] text-muted-foreground">No keys yet.</p>
+          {/each}
+          <div class="flex justify-end border-t border-border px-4 py-3">
             <button type="button" class={button({ intent: "primary" })} disabled={busy || atLimit} onclick={() => (adding = true)}>New Key…</button>
           </div>
-        {/snippet}
-      </Group>
+        </div>
+        <p class={sectionHint}>A key lets an agent such as Claude Code search these docs as you. Up to {account.maxKeys} keys; revoke one you no longer use.</p>
+      </section>
 
-      <Group title="Recent searches" hint={`Your searches on this site and through your keys: the words, not the results. The newest ${account.kept} are kept.`}>
-        {#each account.queries as q (q.id)}
-          <Row class="items-start">
-            <div class="min-w-0 flex-1">
-              <div class="line-clamp-2 text-[13px] break-words text-label" title={q.query}>{q.query}</div>
-              <div class="mt-px text-[11px] leading-[14px] text-label2">{queryDetail(q)}</div>
+      <section class="mt-8">
+        <h2 class="mb-2 px-1 text-[15px] font-semibold">Recent searches</h2>
+        <div class={card}>
+          {#each account.queries as q (q.id)}
+            <div class="border-t border-border px-4 py-3 first:border-t-0">
+              <p class="line-clamp-2 text-[14px] break-words" title={q.query}>{q.query}</p>
+              <p class="mt-0.5 text-[12px] text-muted-foreground">{queryDetail(q)}</p>
             </div>
-          </Row>
-        {:else}
-          <p class={row({ class: "text-[13px] text-label2" })}>No searches yet.</p>
-        {/each}
-        {#snippet footer()}
-          {#if account.queries?.length}
-            <div class="mt-2.5 flex justify-end">
+          {:else}
+            <p class="px-4 py-3 text-[13px] text-muted-foreground">No searches yet.</p>
+          {/each}
+          {#if account.queries.length}
+            <div class="flex justify-end border-t border-border px-4 py-3">
               <button type="button" class={button({ intent: "danger" })} disabled={busy} onclick={() => (confirmClear = true)}>Clear History…</button>
             </div>
           {/if}
-        {/snippet}
-      </Group>
+        </div>
+        <p class={sectionHint}>Your searches on this site and through your keys: the words, not the results. The newest {account.kept} are kept.</p>
+      </section>
     {/if}
   </div>
 </div>
 
-<Sheet bind:open={adding} title="New Key" width={480}>
-  {#if made}
-    <h2 class="text-[17px] leading-[22px] font-semibold">Key “{made.name}”</h2>
-    <p class={`${footnote} mt-1`}>Copy it now. It is not shown again; if you lose it, revoke it and make a new one.</p>
-    {#if createError}
-      <div class={notice({ tone: "bad", class: "mt-3" })} role="alert"><StatusIcon tone="bad" class="mt-0.5" /><span class="min-w-0 break-words">{createError}</span></div>
+<Dialog.Root bind:open={adding}>
+  <Dialog.Content width={480}>
+    {#if made}
+      <Dialog.Title class="text-[17px] font-semibold">Key “{made.name}”</Dialog.Title>
+      <Dialog.Description class="mt-1 text-[13px] text-muted-foreground">Copy it now. It is not shown again; if you lose it, revoke it and make a new one.</Dialog.Description>
+      {#if createError}<Alert tone="bad" class="mt-3">{createError}</Alert>{/if}
+      <label for="new-key-value" class="mt-4 block text-[13px] font-medium">Key</label>
+      <div class="mt-1.5 flex gap-2">
+        <input id="new-key-value" class={input({ mono: true })} readonly value={made.token} onfocus={(e) => e.currentTarget.select()} />
+        <button type="button" class={button({})} onclick={() => copy("key")}>{#if copied === "key"}<Check size={16} strokeWidth={1.75} />Copied{:else}<Copy size={16} strokeWidth={1.75} />Copy{/if}</button>
+      </div>
+      <label for="new-key-command" class="mt-4 block text-[13px] font-medium">Add to Claude Code</label>
+      <textarea id="new-key-command" class={textArea({ class: "mt-1.5 text-[12px]" })} rows="3" readonly spellcheck="false" value={command} onfocus={(e) => e.currentTarget.select()}></textarea>
+      <div class="mt-2 flex justify-end">
+        <button type="button" class={button({ size: "xs" })} onclick={() => copy("command")}>{#if copied === "command"}<Check size={16} strokeWidth={1.75} />Copied{:else}<Copy size={16} strokeWidth={1.75} />Copy Command{/if}</button>
+      </div>
+      <p class={cn(footnote, "mt-2")}>Other agents: connect to {address} and send the header Authorization: Bearer followed by the key.</p>
+      <div class="mt-5 flex justify-end"><Dialog.Close class={buttonVariants({ variant: "default" })}>Done</Dialog.Close></div>
+    {:else}
+      <form id="new-key-form" onsubmit={create} novalidate>
+        <Dialog.Title class="text-[17px] font-semibold">New Key</Dialog.Title>
+        <Dialog.Description class="mt-1 text-[13px] text-muted-foreground">Name it after the computer or agent that will use it.</Dialog.Description>
+        <label for="new-key-name" class="mt-4 block text-[13px] font-medium">Name</label>
+        <input id="new-key-name" class={input({ invalid: !!createError, class: "mt-1.5" })} maxlength="60" autocomplete="off" spellcheck="false" placeholder="Work laptop" aria-invalid={!!createError} aria-describedby="new-key-hint" bind:value={keyName} oninput={() => (createError = "")} disabled={creating} />
+        <p id="new-key-hint" class={cn("mt-1.5 min-h-4 text-[12px] leading-4", createError ? "font-medium text-bad" : "text-muted-foreground")} role={createError ? "alert" : undefined}>{createError}</p>
+        <div class="mt-4 flex justify-end gap-2">
+          <Dialog.Close class={buttonVariants({ variant: "outline" })}>Cancel</Dialog.Close>
+          <button type="submit" class={buttonVariants({ variant: "default" })} disabled={!keyName.trim() || creating}>{creating ? "Creating…" : "Create Key"}</button>
+        </div>
+      </form>
     {/if}
-    <div class={panel({ class: "mt-4" })}>
-      <div class={row({ class: "flex-col items-stretch gap-1.5" })}>
-        <label for="new-key-value" class="text-[13px] text-label">Key</label>
-        <div class="flex items-center gap-2">
-          <input id="new-key-value" class={input({ mono: true })} readonly value={made.token} onfocus={(e) => e.currentTarget.select()} />
-          <button type="button" class={button({ size: "xs" })} onclick={() => copy("key")}>
-            {#if copied === "key"}<Check size={13} aria-hidden="true" />Copied{:else}<Copy size={13} aria-hidden="true" />Copy{/if}
-          </button>
-        </div>
-      </div>
-      <div class={row({ class: "flex-col items-stretch gap-1.5" })}>
-        <label for="new-key-command" class="text-[13px] text-label">Add to Claude Code</label>
-        <textarea id="new-key-command" class={textArea()} rows="3" readonly spellcheck="false" value={command} onfocus={(e) => e.currentTarget.select()}></textarea>
-        <div class="flex justify-end">
-          <button type="button" class={button({ size: "xs" })} onclick={() => copy("command")}>
-            {#if copied === "command"}<Check size={13} aria-hidden="true" />Copied{:else}<Copy size={13} aria-hidden="true" />Copy Command{/if}
-          </button>
-        </div>
-      </div>
-    </div>
-    <p class="mx-3.5 mt-1.5 text-[11px] leading-[14px] text-label2">Other agents: connect to {address} and send the header Authorization: Bearer followed by the key.</p>
-  {:else}
-    <form id="new-key-form" onsubmit={create} novalidate>
-      <h2 class="text-[17px] leading-[22px] font-semibold">New Key</h2>
-      <p class={`${footnote} mt-1`}>Name it after the computer or agent that will use it.</p>
-      <div class={panel({ class: "mt-4" })}>
-        <div class={row()}>
-          <label for="new-key-name" class="shrink-0 text-[13px] text-label">Name</label>
-          <input
-            id="new-key-name"
-            class={input({ invalid: !!createError })}
-            maxlength="60"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Work laptop"
-            aria-invalid={!!createError}
-            aria-describedby="new-key-hint"
-            bind:value={keyName}
-            oninput={() => (createError = "")}
-            disabled={creating}
-          />
-        </div>
-      </div>
-      <p id="new-key-hint" class="mx-3.5 mt-1.5 min-h-[14px] text-[11px] leading-[14px] {createError ? 'font-medium text-bad-text' : 'text-label2'}" role={createError ? "alert" : undefined}>{createError}</p>
-    </form>
-  {/if}
-
-  {#snippet footer()}
-    <span></span>
-    <span class="flex gap-2.5">
-      {#if made}
-        <button type="button" class={button({ intent: "primary", size: "md" })} onclick={() => (adding = false)}>Done</button>
-      {:else}
-        <button type="button" class={button({ size: "md" })} onclick={() => (adding = false)}>Cancel</button>
-        <button type="submit" form="new-key-form" class={button({ intent: "primary", size: "md" })} disabled={!keyName.trim() || creating}>{creating ? "Creating…" : "Create Key"}</button>
-      {/if}
-    </span>
-  {/snippet}
-</Sheet>
+  </Dialog.Content>
+</Dialog.Root>
 
 <ConfirmDialog
   bind:open={confirmRevoke}
@@ -235,6 +218,6 @@
   bind:open={confirmClear}
   title="Clear your search history?"
   message="The list of your recent searches is deleted. This cannot be undone."
-  confirmLabel="Clear"
+  confirmLabel="Clear History"
   onconfirm={() => run(() => api("/api/me/queries", { method: "DELETE", body: {} }))}
 />

@@ -1,14 +1,18 @@
 <script lang="ts">
-  import RepositoryConnectionPicker from '../components/RepositoryConnectionPicker.svelte';
-  import Segmented from "../components/Segmented.svelte";
-  import Sheet from "../components/Sheet.svelte";
-  import StatusIcon from "../components/StatusIcon.svelte";
+  import { X } from "@lucide/svelte";
+  import RepositoryConnectionPicker from "../components/RepositoryConnectionPicker.svelte";
   import Switch from "../components/Switch.svelte";
+  import GroupChips from "../components/GroupChips.svelte";
+  import { Alert } from "../components/ui/alert/index.ts";
+  import * as Sheet from "../components/ui/sheet/index.ts";
+  import * as Select from "../components/ui/select/index.ts";
+  import { Segmented } from "../components/ui/tabs/index.ts";
+  import { allGroups, groupMembers, GROUP_RULE } from "../lib/groups.ts";
   import { api, ApiError, errorText, type ConfigDescription } from "../lib/api.ts";
   import { nav } from "../lib/nav.svelte.ts";
   import { sources } from "../lib/sources.svelte.ts";
   import { tick } from "svelte";
-  import { button, footnote, input, isPatternField, notice, panel, patternError, patternLines, popup, row, textArea } from "../lib/ui.ts";
+  import { buttonVariants, cn, footnote, input, isPatternField, patternError, patternLines, textArea } from "../lib/ui.ts";
 
   type Kind = "url" | "git" | "local";
   const CRAWLER_LABELS: Record<string, string> = { builtin: "Built-in", crawl4ai: "Crawl4AI", browserless: "Browserless" };
@@ -29,7 +33,7 @@
   let graphIgnoreText = $state("");
   let includeCode = $state(false);
   let titleText = $state("");
-  let groupsText = $state("");
+  let groupsDraft = $state<string[]>([]);
   let prepareAfter = $state(true);
   let buildGraph = $state(true);
   let submitting = $state(false);
@@ -94,12 +98,19 @@
   });
   const sourceId = $derived(libraryValue.trim() ? `${libraryValue.trim().toLowerCase()}@${versionValue.trim() || "unknown"}` : "");
   const canSubmit = $derived(!submitting && !!locator.trim() && !!libraryValue.trim());
+  const crawlerOptions = $derived([
+    { value: "", label: "" },
+    { value: "builtin", label: "Built-in" },
+    { value: "crawl4ai", label: "Crawl4AI" },
+    { value: "browserless", label: "Browserless" },
+  ]);
   const defaultCrawlerLabel = $derived(globalCrawler ? `Default (${CRAWLER_LABELS[globalCrawler] ?? globalCrawler})` : "Default");
 
   const errorFor = (field: FieldName) => (fieldError?.field === field ? fieldError.message : null);
 
   function reset() {
-    locator = library = version = crawlProvider = ignoreText = graphIgnoreText = titleText = groupsText = "";
+    locator = library = version = crawlProvider = ignoreText = graphIgnoreText = titleText = "";
+    groupsDraft = [];
     libraryEdited = versionEdited = includeCode = false;
     prepareAfter = buildGraph = true;
   }
@@ -116,7 +127,7 @@
     const ignore = patternLines(ignoreText);
     const graphIgnore = patternLines(graphIgnoreText);
     const title = titleText.trim();
-    const groups = groupsText.split(/[\s,]+/).filter(Boolean);
+    const groups = [...groupsDraft];
     const body = {
       library: libraryValue.trim(),
       version: versionValue.trim(),
@@ -164,12 +175,19 @@
   }
 </script>
 
-<Sheet bind:open={nav.addingSource} title="New Source">
-  <form id="add-source-form" onsubmit={submit} novalidate>
-    <div class="flex flex-wrap items-baseline justify-between gap-3">
-      <h2 class="text-[17px] leading-[22px] font-semibold">New Source</h2>
+<Sheet.Root bind:open={nav.addingSource}>
+  <Sheet.Content aria-describedby="add-source-desc" onOpenAutoFocus={(e) => (e.preventDefault(), document.getElementById("add-locator")?.focus())}>
+    <header class="flex items-start gap-3 border-b border-border px-6 py-4">
+      <div class="flex-1">
+        <Sheet.Title class="text-[17px] font-semibold">New Source</Sheet.Title>
+        <Sheet.Description id="add-source-desc" class="text-[13px] text-muted-foreground">Docify keeps a copy of the documentation and indexes it for agents.</Sheet.Description>
+      </div>
+      <Sheet.Close class={buttonVariants({ variant: "icon", size: "icon" })} aria-label="Close"><X size={16} strokeWidth={1.75} /></Sheet.Close>
+    </header>
+    <form id="add-source-form" class="min-h-0 flex-1 overflow-y-auto px-6 py-5" onsubmit={submit} novalidate>
       <Segmented
         label="Source kind"
+        class="w-full"
         bind:value={kind}
         options={[
           { value: "url", label: "Website" },
@@ -178,46 +196,37 @@
         ]}
         onchange={() => fieldError?.field === "locator" && (fieldError = null)}
       />
-    </div>
-    <p class={`${footnote} mt-1`}>Docify keeps a copy of the documentation and indexes it for agents.</p>
 
-    {#if error}
-      <div class={notice({ tone: "bad", class: "mt-4" })} role="alert">
-        <StatusIcon tone="bad" class="mt-0.5" /><span class="min-w-0 break-words whitespace-pre-wrap">{error}</span>
-      </div>
-    {/if}
+      {#if error}<Alert tone="bad" class="mt-4"><span class="whitespace-pre-wrap">{error}</span></Alert>{/if}
 
-    <div class={panel({ class: "mt-[18px]" })}>
-      <div class={row({ class: "flex-col items-stretch gap-1.5" })}>
-        <label for="add-locator" class="text-[13px] text-label">{kind === "url" ? "Start URL" : kind === "git" ? "Repository URL" : "Folder"}</label>
+      <div class="mt-5 flex flex-col gap-1.5">
+        <label for="add-locator" class="text-[13px] font-medium">{kind === "url" ? "Start URL" : kind === "git" ? "Repository" : "Folder"}</label>
         <input
           id="add-locator"
           class={input({ mono: true, invalid: !!errorFor("locator") })}
           type={kind !== "local" ? "url" : "text"}
           autocomplete="off"
           spellcheck="false"
-          placeholder={kind === "url" ? "https://bun.sh/docs" : kind === "git" ? "https://github.com/owner/repo" : "~/Documents/docs"}
+          placeholder={kind === "url" ? "https://kotlinlang.org/docs/" : kind === "git" ? "https://github.com/owner/repo" : "~/Development/project/docs"}
           aria-invalid={!!errorFor("locator")}
           aria-describedby="add-locator-hint"
           bind:value={locator}
         />
+        <p id="add-locator-hint" class={cn("text-[12px] leading-4", errorFor("locator") ? "font-medium text-bad" : "text-muted-foreground")}>
+          {errorFor("locator") ?? (kind === "url" ? "Follows links under this path on the same site." : kind === "git" ? "Public repositories need no connection. Private ones use a GitHub App installation from Settings." : "Must be inside your home directory. Symlinks are followed only inside the folder.")}
+        </p>
       </div>
-    </div>
-    <p id="add-locator-hint" class="mx-3.5 mt-1.5 text-[11px] leading-[14px] {errorFor('locator') ? 'font-medium text-bad-text' : 'text-label2'}">
-      {errorFor("locator") ?? (kind === "url" ? "Follows links under this path on the same site." : kind === "git" ? "Indexes documentation and source code from the default branch." : "Markdown, MDX and HTML files in this folder and below.")}
-    </p>
-    {#if github}<RepositoryConnectionPicker bind:value={connection} disabled={submitting} />{/if}
+      {#if github}<div class="mt-3"><RepositoryConnectionPicker bind:value={connection} disabled={submitting} /></div>{/if}
 
-    <div class={panel({ class: "mt-3.5" })}>
-      <div class={row()}>
-        <label for="add-library" class="min-w-0 flex-1 text-[13px] text-label">Library</label>
-        <div class="flex w-[200px] flex-col gap-1">
+      <div class="mt-4 grid grid-cols-2 gap-3">
+        <div class="flex flex-col gap-1.5">
+          <label for="add-library" class="text-[13px] font-medium">Library</label>
           <input
             id="add-library"
             class={input({ mono: true, invalid: !!errorFor("library") })}
             autocomplete="off"
             spellcheck="false"
-            placeholder="bun"
+            placeholder="kotlin-docs"
             aria-invalid={!!errorFor("library")}
             value={libraryValue}
             oninput={(e) => {
@@ -225,21 +234,16 @@
               libraryEdited = true;
             }}
           />
-          {#if errorFor("library")}<p class="text-[11px] leading-[14px] font-medium text-bad-text">{errorFor("library")}</p>{/if}
+          {#if errorFor("library")}<p class="text-[12px] leading-4 font-medium text-bad">{errorFor("library")}</p>{/if}
         </div>
-      </div>
-      <div class={row()}>
-        <div class="min-w-0 flex-1">
-          <label for="add-version" class="block text-[13px] text-label">Version</label>
-          <div class="mt-px text-[11px] leading-[14px] text-label2">Optional. Agents can filter by it.</div>
-        </div>
-        <div class="flex w-[200px] flex-col gap-1">
+        <div class="flex flex-col gap-1.5">
+          <label for="add-version" class="text-[13px] font-medium">Version</label>
           <input
             id="add-version"
             class={input({ mono: true, invalid: !!errorFor("version") })}
             autocomplete="off"
             spellcheck="false"
-            placeholder="1.3"
+            placeholder="2.3"
             aria-invalid={!!errorFor("version")}
             value={versionValue}
             oninput={(e) => {
@@ -247,99 +251,76 @@
               versionEdited = true;
             }}
           />
-          {#if errorFor("version")}<p class="text-[11px] leading-[14px] font-medium text-bad-text">{errorFor("version")}</p>{/if}
+          {#if errorFor("version")}<p class="text-[12px] leading-4 font-medium text-bad">{errorFor("version")}</p>{/if}
         </div>
       </div>
-      <div class={row()}>
-        <div class="min-w-0 flex-1 text-[13px] text-label">Source ID</div>
-        {#if sourceId}<span class="font-mono text-[13px] text-label2">{sourceId}</span>{:else}<span class="text-[13px] text-label2">Needs a library name</span>{/if}
+      <p class={cn(footnote, "mt-1.5")}>{suggestedNote ? `${suggestedNote}. ` : ""}Version is optional. Agents can filter by it.</p>
+      <div class="mt-4 flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-[13px]">
+        <span class="text-muted-foreground">Source ID</span>
+        {#if sourceId}<span class="font-mono">{sourceId}</span>{:else}<span class="text-muted-foreground">Needs a library name</span>{/if}
       </div>
-      <div class={row()}>
-        <div class="min-w-0 flex-1">
-          <label for="add-title" class="block text-[13px] text-label">Name</label>
-          <div class="mt-px text-[11px] leading-[14px] text-label2">Optional. A label; the ID stays the same.</div>
-        </div>
-        <div class="flex w-[200px] flex-col gap-1">
-          <input id="add-title" class={input({ invalid: !!errorFor("title") })} maxlength="120" autocomplete="off" placeholder="Bun runtime docs" aria-invalid={!!errorFor("title")} bind:value={titleText} disabled={submitting} />
-          {#if errorFor("title")}<p class="text-[11px] leading-[14px] font-medium text-bad-text" role="alert">{errorFor("title")}</p>{/if}
-        </div>
+
+      <div class="mt-4 flex flex-col gap-1.5">
+        <label for="add-title" class="text-[13px] font-medium">Name</label>
+        <input id="add-title" class={input({ invalid: !!errorFor("title") })} maxlength="120" autocomplete="off" placeholder="Optional" aria-invalid={!!errorFor("title")} bind:value={titleText} disabled={submitting} />
+        <p class={cn("text-[12px] leading-4", errorFor("title") ? "font-medium text-bad" : "text-muted-foreground")} role={errorFor("title") ? "alert" : undefined}>{errorFor("title") ?? "Optional. A label; the ID stays the same."}</p>
       </div>
-      <div class={row()}>
-        <div class="min-w-0 flex-1">
-          <label for="add-groups" class="block text-[13px] text-label">Groups</label>
-          <div class="mt-px text-[11px] leading-[14px] text-label2">Optional. Comma-separated; agents can search a whole group.</div>
-        </div>
-        <div class="flex w-[200px] flex-col gap-1">
-          <input id="add-groups" class={input({ mono: true, invalid: !!errorFor("groups") })} autocomplete="off" spellcheck="false" placeholder="frontend" aria-invalid={!!errorFor("groups")} bind:value={groupsText} disabled={submitting} />
-          {#if errorFor("groups")}<p class="text-[11px] leading-[14px] font-medium text-bad-text" role="alert">{errorFor("groups")}</p>{/if}
-        </div>
+      <div class="mt-4 flex flex-col gap-1.5">
+        <label for="add-groups" class="text-[13px] font-medium">Groups</label>
+        <GroupChips id="add-groups" bind:groups={groupsDraft} all={allGroups(sources.list ?? [])} invalid={!!errorFor("groups")} describedBy="add-groups-hint" disabled={submitting} counts={(name) => groupMembers(sources.list ?? [], name).length} />
+        <p id="add-groups-hint" class={cn("text-[12px] leading-4", errorFor("groups") ? "font-medium text-bad" : "text-muted-foreground")} role={errorFor("groups") ? "alert" : undefined}>{errorFor("groups") ?? `Optional; agents can search a whole group. ${GROUP_RULE}`}</p>
       </div>
+
       {#if kind === "url"}
-        <div class={row()}>
-          <div class="min-w-0 flex-1">
-            <label for="add-crawler" class="block text-[13px] text-label">Fetch pages with</label>
-            <div class="mt-px text-[11px] leading-[14px] text-label2">Crawl4AI or Browserless render JavaScript</div>
-            {#if errorFor("crawlProvider")}<p class="mt-1 text-[11px] leading-[14px] font-medium text-bad-text">{errorFor("crawlProvider")}</p>{/if}
+        <div class="mt-4 flex items-center justify-between gap-4">
+          <div>
+            <p class="text-[13px] font-medium">Fetch pages with</p>
+            <p class={footnote}>Crawl4AI or Browserless render JavaScript</p>
+            {#if errorFor("crawlProvider")}<p class="mt-1 text-[12px] leading-4 font-medium text-bad">{errorFor("crawlProvider")}</p>{/if}
           </div>
-          <select id="add-crawler" class={popup()} bind:value={crawlProvider}>
-            <option value="">{defaultCrawlerLabel}</option>
-            <option value="builtin">Built-in</option>
-            <option value="crawl4ai">Crawl4AI</option>
-            <option value="browserless">Browserless</option>
-          </select>
+          <Select.Root type="single" value={crawlProvider} onValueChange={(v) => (crawlProvider = v)} items={crawlerOptions.map((o) => ({ value: o.value, label: o.value ? o.label : defaultCrawlerLabel }))}>
+            <Select.Trigger class="w-[188px]" aria-label="Fetch pages with"><span class="min-w-0 flex-1 truncate text-left">{crawlProvider ? CRAWLER_LABELS[crawlProvider] : defaultCrawlerLabel}</span></Select.Trigger>
+            <Select.Content align="end">
+              {#each crawlerOptions as o (o.value)}<Select.Item value={o.value} label={o.value ? o.label : defaultCrawlerLabel} />{/each}
+            </Select.Content>
+          </Select.Root>
         </div>
       {/if}
-    </div>
 
-    <div class={panel({ class: "mt-3.5" })}>
-      <div class={row({ class: "flex-col items-stretch gap-1.5" })}>
-        <label for="add-ignore" class="text-[13px] text-label">Do not collect</label>
-        <textarea id="add-ignore" class={textArea({ invalid: !!errorFor("ignore") })} rows="2" spellcheck="false" autocomplete="off" placeholder="One pattern per line" aria-invalid={!!errorFor("ignore")} aria-describedby="add-ignore-hint" bind:value={ignoreText} oninput={() => fieldError?.field === "ignore" && (fieldError = null)} disabled={submitting}></textarea>
-        {#if errorFor("ignore")}<span class="text-[11px] leading-[14px] font-medium break-words text-bad-text" role="alert">{patternError(errorFor("ignore") ?? "")}</span>{/if}
+      <div class="mt-4 grid grid-cols-2 gap-3">
+        <div class="flex flex-col gap-1.5">
+          <label for="add-ignore" class="text-[13px] font-medium">Do not collect</label>
+          <textarea id="add-ignore" class={textArea({ invalid: !!errorFor("ignore") })} rows="3" spellcheck="false" autocomplete="off" placeholder="^changelog/" aria-invalid={!!errorFor("ignore")} aria-describedby="add-ignore-hint" bind:value={ignoreText} oninput={() => fieldError?.field === "ignore" && (fieldError = null)} disabled={submitting}></textarea>
+          {#if errorFor("ignore")}<span class="text-[12px] leading-4 font-medium break-words text-bad" role="alert">{patternError(errorFor("ignore") ?? "")}</span>{/if}
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <label for="add-graph-ignore" class="text-[13px] font-medium">Leave out of the graph</label>
+          <textarea id="add-graph-ignore" class={textArea({ invalid: !!errorFor("graphIgnore") })} rows="3" spellcheck="false" autocomplete="off" placeholder="^api/" aria-invalid={!!errorFor("graphIgnore")} aria-describedby="add-ignore-hint" bind:value={graphIgnoreText} oninput={() => fieldError?.field === "graphIgnore" && (fieldError = null)} disabled={submitting}></textarea>
+          {#if errorFor("graphIgnore")}<span class="text-[12px] leading-4 font-medium break-words text-bad" role="alert">{patternError(errorFor("graphIgnore") ?? "")}</span>{/if}
+        </div>
       </div>
-      <div class={row({ class: "flex-col items-stretch gap-1.5" })}>
-        <label for="add-graph-ignore" class="text-[13px] text-label">Leave out of the graph</label>
-        <textarea id="add-graph-ignore" class={textArea({ invalid: !!errorFor("graphIgnore") })} rows="2" spellcheck="false" autocomplete="off" placeholder="One pattern per line" aria-invalid={!!errorFor("graphIgnore")} aria-describedby="add-ignore-hint" bind:value={graphIgnoreText} oninput={() => fieldError?.field === "graphIgnore" && (fieldError = null)} disabled={submitting}></textarea>
-        {#if errorFor("graphIgnore")}<span class="text-[11px] leading-[14px] font-medium break-words text-bad-text" role="alert">{patternError(errorFor("graphIgnore") ?? "")}</span>{/if}
-      </div>
-    </div>
-    <p id="add-ignore-hint" class="mx-3.5 mt-1.5 text-[11px] leading-[14px] text-label2">Optional. Regular expressions matched against the document path, such as ^changelog/.</p>
+      <p id="add-ignore-hint" class={cn(footnote, "mt-1.5")}>Optional. Regular expressions matched against the document path, such as ^changelog/.</p>
 
-    {#if kind === "local"}
-      <div class={panel({ class: "mt-3.5" })}>
-        <div class={row()}>
-          <div class="min-w-0 flex-1">
-            <div class="text-[13px] text-label">Include code and config files</div>
-            <div class="mt-px text-[11px] leading-[14px] text-label2">Source code, YAML, Dockerfiles and similar, as for repositories. Lock files are skipped.</div>
+      <div class="mt-5 rounded-xl border border-border bg-card">
+        {#if kind === "local"}
+          <div class="flex items-center justify-between gap-4 px-4 py-3">
+            <span><span class="block text-[14px]">Include code and config files</span><span class={footnote}>Source code, YAML, Dockerfiles and similar, as for repositories. Lock files are skipped.</span></span>
+            <Switch bind:checked={includeCode} label="Include code and config files" hideLabel disabled={submitting} />
           </div>
-          <Switch bind:checked={includeCode} label="Include code and config files" hideLabel disabled={submitting} />
+        {/if}
+        <div class={cn("flex items-center justify-between gap-4 px-4 py-3", kind === "local" && "border-t border-border")}>
+          <span><span class="block text-[14px]">Prepare after adding</span><span class={footnote}>Download, index and embed right away</span></span>
+          <Switch bind:checked={prepareAfter} label="Prepare after adding" hideLabel disabled={submitting} />
+        </div>
+        <div class="flex items-center justify-between gap-4 border-t border-border px-4 py-3">
+          <span><span class={cn("block text-[14px]", !prepareAfter && "text-muted-foreground")}>Build semantic graph</span><span class={footnote}>Uses the LLM from Settings. Takes several minutes.</span></span>
+          <Switch bind:checked={buildGraph} label="Build semantic graph" hideLabel disabled={submitting || !prepareAfter} />
         </div>
       </div>
-    {/if}
-
-    <div class={panel({ class: "mt-3.5" })}>
-      <div class={row()}>
-        <div class="min-w-0 flex-1">
-          <div class="text-[13px] text-label">Prepare after adding</div>
-          <div class="mt-px text-[11px] leading-[14px] text-label2">Download, index and embed right away</div>
-        </div>
-        <Switch bind:checked={prepareAfter} label="Prepare after adding" hideLabel disabled={submitting} />
-      </div>
-      <div class={row()}>
-        <div class="min-w-0 flex-1">
-          <div class="text-[13px] {prepareAfter ? 'text-label' : 'text-label2'}">Build semantic graph</div>
-          <div class="mt-px text-[11px] leading-[14px] text-label2">Uses the LLM from Settings. Takes several minutes.</div>
-        </div>
-        <Switch bind:checked={buildGraph} label="Build semantic graph" hideLabel disabled={submitting || !prepareAfter} />
-      </div>
-    </div>
-  </form>
-
-  {#snippet footer()}
-    <span class={footnote}>{suggestedNote}</span>
-    <span class="flex gap-2.5">
-      <button type="button" class={button({ size: "md" })} onclick={() => (nav.addingSource = false)}>Cancel</button>
-      <button type="submit" form="add-source-form" class={button({ intent: "primary", size: "md" })} disabled={!canSubmit}>{submitting ? "Adding…" : "Add Source"}</button>
-    </span>
-  {/snippet}
-</Sheet>
+    </form>
+    <footer class="flex justify-end gap-2 border-t border-border px-6 py-3">
+      <Sheet.Close class={buttonVariants({ variant: "outline" })}>Cancel</Sheet.Close>
+      <button type="submit" form="add-source-form" class={buttonVariants({ variant: "default" })} disabled={!canSubmit}>{submitting ? "Adding…" : "Add Source"}</button>
+    </footer>
+  </Sheet.Content>
+</Sheet.Root>
