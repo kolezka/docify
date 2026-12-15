@@ -1,0 +1,104 @@
+{
+  "title": "HIG split view",
+  "direction": "macOS three-pane split view with a trailing inspector: sidebar, results column, reader, and search options moved into a hideable inspector; shadcn Sidebar, Input, Tabs, Badge and Alert on a neutral base with system blue as the one accent.",
+  "status": "selected",
+  "variant": "hig-split",
+  "versions": {
+    "v2": {},
+    "v3": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 2
+      }
+    },
+    "v4": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 3
+      }
+    },
+    "v5": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 4
+      }
+    },
+    "v6": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 5
+      }
+    },
+    "v7": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 6
+      }
+    },
+    "v8": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 7
+      }
+    },
+    "v9": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 8
+      }
+    },
+    "v10": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 9
+      }
+    },
+    "v11": {
+      "parent": {
+        "draft": "hig-split",
+        "version": 10
+      }
+    }
+  },
+  "proposed": [
+    "Inspector pane for search options and budget, hideable from the toolbar (today: an options row under the toolbar)",
+    "⌘K focus shortcut on the query field (shortcuts.ts has ⌥1–6 and N today)",
+    "Progress bar in the sidebar row of a preparing source (the API has phase and progress text)",
+    "Avatar initials and an account menu in the sidebar footer (today: login, role and Sign Out)",
+    "Max tokens slider next to the number field",
+    "Appearance Light / Dark / System inside the account menu (today: a ThemeSwitch in the sidebar footer)",
+    "Search options popover in the toolbar that mirrors the inspector values (needs shared option state between the two)",
+    "Per-row action menu on each sidebar source (Update, Retry Graph Only, Download Source, Remove Source…); today these live only on the source page",
+    "Logs as a table with Level, Time, Source, Stream and Message columns plus a Source filter (today: LogViewer lines with a Stream select; needs a per-line source id and a level field in the feed)",
+    "Settings as a section list in the content pane with a sticky Revert / Save footer (today: a section picker in the toolbar)",
+    "Source page split into Overview, Documents and Options tabs with Index and Generations in the inspector (needs a generations list from the API; today only the active generation is shown)",
+    "Generations list with states staging, active, failed and superseded (needs a /api/sources/:id/generations route)",
+    "Documents tab with a filter field over the source tree and a Not in the graph marker per document",
+    "Users access-list kind picker as a shadcn Select next to the value field (today: a native select)",
+    "Sign-in screen after Sign Out shown as an overlay over the app",
+    "Group header menu in the sidebar (Update group, Retry failed, Search this group, Copy group name for agents, Rename group…, Remove group…); needs group routes beyond GET /api/groups and setSourceGroup",
+    "Group status summary on the header row (failed / preparing / waiting counts) from the source list the sidebar already has",
+    "Update group: a confirm dialog that lists each source as will prepare, skipped (already preparing or waiting) or failed last time; needs a server-side prepare queue that runs sources one after another and prepares a shared source once",
+    "Waiting (queued) source state in the sidebar and on the source page with Remove from Queue; the API has no queued state today",
+    "Rename group and Remove group across every member source in one transaction (Remove only drops the label, never a source)",
+    "Twin marker on a source shown under two groups (link icon + group count, tooltip Also in …); the clicked row is selected and the twin gets an accent outline; hovering one tints the other",
+    "Sources view menu next to +: Group by Groups / Status / None and a Show sources once toggle (first group plus chips); needs a stored per-browser preference like the collapsed set in sidebar-groups.ts",
+    "Group editor on the source page as removable chips plus a combobox that suggests existing groups and creates new ones, with the GROUP_RE and MAX_SOURCE_GROUPS rule text from validateGroups",
+    "Search scope picker lists every group with its source count, and the trigger reads Group <name>",
+    "Sidebar slides in and out (width 256 to 0 in 240 ms, content fades and shifts 12 px; off under reduced motion); today it hides at once",
+    "Logs toolbar without a stream filter: title with Live/Paused state, text filter that also matches sources, level segment with warning and error counts, source picker, a Follow/Pause button and a view menu (wrap lines, show time, copy visible lines, download); stream stays in the data only to grey out system lines",
+    "Logs: active filters shown as removable chips with Clear all; clicking a source name in a line filters by it",
+    "Logs: while paused, new lines are counted in a \"N new lines\" button that jumps back to live",
+    "Agent requests in Logs: one line per MCP call (docs_search, docs_read) with tool, client, status and tokens, expandable to the exact response text with Copy Response and Open in Search; needs the MCP layer to log each call and keep the response text (today only one history row per search, without the response, in accounts.sqlite when accounts are on); decide retention and size limits",
+    "Logs source picker: All activity, Agent requests, then each source; view menu toggles Show agent requests and Expand all responses",
+    "Graph palette teal / amber / berry for concept / document / code (replaces the blue / indigo / magenta --hig-node-* tokens in app.css; light amber darkened in v9), hollow ungrounded nodes, accent-coloured links of the selection, and hub labels as pills (Graph.svelte already places labels from onFrame; this changes their look and adds a side search and an overlay keep-out)",
+    "Selected node card shows the source page of the node and out / in link counts from the graph (today: grounding passage id and node id)",
+    "3D graph renderer changes (graph-renderer.ts keeps its camera, input and fades): depth fog that moves node colour towards the canvas and thins edges with distance; nodes drawn back to front with the lit neighbourhood last; a light and darker rim on filled nodes so they read as solids, flat when dimmed; hollow ungrounded nodes instead of alpha 0.42–0.55; dimming by mixing into the canvas instead of alpha 0.3; size 1.15 + 0.78·√links (today 1.4 + 0.55·√links); selection ring tighter and in the accent; links of a hovered node tinted towards the accent",
+    "Orbit inertia in graph-renderer.ts: a flick keeps turning and slows with a 320 ms time constant; any pointer, wheel or key input stops it; off under reduced motion",
+    "Graph labels weighted by nearness: with nothing selected, a node is named by links times projected size, so hubs and whatever the camera is close to get pills; far labels fade a little; hovering names the node in a tooltip and its neighbours in pills",
+    "Group cohesion in layoutGraph() (graph-renderer.ts): a spring from each member to its group's live centroid (0.03 per unit beyond 0.05, scaled up to 3x for graphs with few steps), nodes without a group pulled more weakly towards the group most of their neighbours are in, and repulsion inside a group at 0.35. Same seed, step schedule and output radius; mean intra-group distance over mean pair distance drops from 0.16–0.29 to 0.09–0.11 on the four local graphs. Code: /tmp/ds-graph11/layout.ts (copy, not in src/)",
+    "Hops on hover and selection in graph-renderer.ts: nodes up to 3 links out stay lit, fainter with each hop (hop 2 mixed 42% into the canvas, hop 3 66%); links coloured by hop (accent at full strength for hop 1, partial for hops 2 and 3); labels prefer hop 1, then hop 2",
+    "Reach line in the Selected node card (\"21 within 2 links · 39 within 3\"), counted in the browser from the graph it already has"
+  ],
+  "notes": "v3 (from v2, owner request on the design group header): groups are a list per source and a source shows under every group it is in, as in sidebar-groups.ts. Group names, the 20-group limit and the allowed characters come from GROUP_RE, MAX_SOURCE_GROUPS and validateGroups in src/core/docify.ts. Sample values: the grouping itself (design = apple-his; mobile = apple-his, kotlin-multiplatform; kotlin = kotlin-core, kotlin-multiplatform, kotlin-api; agents = claude-cookbook, claude-code, deepseek-harness), the queue order and its 1.5 s start delay, and every v2 sample value listed before: the 61 ms timing, kotlin-multiplatform preparing (embed 1,240 / 4,063, generation 17; it is ready at generation 16 in the store), the generations history and dates, log lines other than the graphify warnings and errors, users, logins, access-list entries, MCP keys, recent searches, the graph drawing, node labels, group sizes, the selected node and its passage id, type counts for sources other than apple-his, and the 20 of 25 Not in the graph paths for apple-his. Real values: source ids, URLs, document, passage, node and edge counts, generation numbers, graphify error text, settings from the local config.json, search passages and agent text from a real local search, and labels from the Svelte views. Inspectors are 272px as design-system.md says (v2 had 288 and 300). Render checks used temporary copies under /tmp with the start route and open overlays swapped in. v4: animated sidebar toggle (owner request on the canvas). v5: Logs toolbar reworked, stdout/stderr filter and Stream column removed (owner request on the canvas). v6: agent requests and their responses in Logs (owner request on the canvas). The agent lines, clients and their responses are sample values except the split view sidebar inspector response, which is the real agent text. v7: the Graph canvas shows frames rendered by the real WebGL renderer from the local store for apple-his, claude-cookbook, kotlin-core and kotlin-multiplatform, light and dark (owner request on the canvas); node clicks on the picture do not select, Find nodes and the inspector still work; legend colours and shapes match the renderer. v8 (from v7, owner request on the canvas: better colours, feel and look, still WebGL): the PNG frames are gone; the draft has its own WebGL2 renderer over the real graphs of apple-his, claude-cookbook, kotlin-core and kotlin-multiplatform exported from the local store. Node labels, types, link counts, groups, grounding, pages, edges and every count in the toolbar, legend and inspector come from that export; positions come from a seeded 2D layout computed once. The one paper node in claude-cookbook and in kotlin-multiplatform is counted and drawn as a document, as the renderer does. Group sizes are the sizes in the export. The edge counts here (stats.edges) differ from the graph edge counts on the source page, which still show v7 values. v9 (from v8, owner decision: stay 3D like the product, darker amber): the draft renderer is a port of graph-renderer.ts and graph-camera.ts (orbit camera, point sprites with the same shape codes, GL lines, on-demand frames, fades, flights, held-key flying, opt-in auto-rotate, reduced motion). Positions come from layoutGraph() in graph-renderer.ts, run once on the same exports and embedded, so the layout is the one the product computes. Light document colour is oklch(0.63 0.135 64) (3.47:1 on the canvas); dark concept and code moved apart for deuteranopia. Render checks used copies with reduced motion forced on, since headless virtual time never ends the entrance flight. v10: fix, the graph label layer covered the canvas and swallowed mouse input, so drag-to-orbit and hover did not work in v9 (owner report). v11 (from v10, owner requests: group members closer in space; connections further out, progressively fainter): positions come from a modified layoutGraph() (/tmp/ds-graph11/layout.ts) run once on the same exports; hover and selection light hops 1 to 3; depth fog starts later and thins edges less (0.55 instead of 0.8 of their alpha at full fog), so the far side fades instead of vanishing. Orbit, hover, click to select, click on empty space to clear and a flick with inertia were checked with OS-level mouse input in agent-browser; the wheel was not, as its wheel events never reached the page."
+}

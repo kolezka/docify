@@ -156,7 +156,8 @@ export const Generation = z
     embeddingModel: z.string().nullable(),
     embeddingDims: z.number().nullable(),
     graphStatus: z.string().nullable(),
-    stats: z.record(z.string(), z.unknown()),
+    stats: z.record(z.string(), z.unknown()).nullable(),
+    statsError: z.enum(["unreadable"]).nullable(),
   })
   .openapi("Generation");
 
@@ -307,6 +308,15 @@ export const LogsQuery = z.object({
   before: queryInt(1, Number.MAX_SAFE_INTEGER, "Return the last entries strictly before this sequence number"),
   tail: z.literal("1").optional().openapi({ description: "Return the newest page" }),
   limit: queryInt(1, 1000, "At most this many entries, default 1000"),
+  source: z.string().min(1).max(200).optional().openapi({ description: "Only entries of this source id, or `agent` for MCP tool calls" }),
+  level: z
+    .string()
+    .transform((v) => [...new Set(v.split(","))])
+    .pipe(z.array(z.enum(["info", "warn", "error"])).min(1))
+    .optional()
+    .openapi({ type: "string", description: "Only entries at these levels, comma separated, e.g. `warn,error`" }),
+  q: z.string().min(1).max(200).optional().openapi({ description: "Only entries whose text or source contains this, ignoring case" }),
+  kind: z.enum(["agent", "other"]).optional().openapi({ description: "`agent` for MCP tool calls only, `other` for everything else" }),
 }).refine(q => [q.after, q.before, q.tail].filter(v => v !== undefined).length <= 1, "Choose only one of after, before or tail");
 export const ImportQuery = z.object({
   force: z.enum(["0", "1"]).optional().openapi({ description: "1 replaces a store that has sources; its files are moved aside" }),
@@ -399,12 +409,56 @@ export const ConfigPatch = z.record(z.string(), z.unknown()).openapi({ descripti
 
 export const LogPage = z
   .object({
-    lines: z.array(z.object({ seq: z.number(), ts: z.string(), source: z.string(), stream: z.string(), level: z.string(), text: z.string() })),
+    lines: z.array(z.object({
+      seq: z.number(), ts: z.string(), source: z.string(), stream: z.string(), level: z.string(), text: z.string(),
+      kind: z.enum(["agent"]).nullable().optional().openapi({ description: "`agent` for one MCP tool call, logged when `logAgentRequests` is on; null otherwise" }),
+      tool: z.string().optional().openapi({ description: "Agent entries: the MCP tool, e.g. docs_search" }),
+      status: z.string().optional().openapi({ description: "Agent entries: the status the tool answered, or the error code" }),
+      tokens: z.number().optional().openapi({ description: "Agent entries: o200k_base tokens of the response text" }),
+      client: z.string().nullable().optional().openapi({ description: "Agent entries: the MCP client name, else the token's client or key owner" }),
+      hasResponse: z.boolean().optional().openapi({ description: "Agent entries: the response text can be read from `/api/logs/{seq}/response`" }),
+      truncated: z.boolean().optional().openapi({ description: "Agent entries: the stored response was cut at 64 KiB" }),
+    })),
     cursor: z.number(),
+    latest: z.number().openapi({ description: "Newest sequence number in the whole log buffer, ignoring the filter; follow live from here" }),
     capped: z.boolean(),
     hasOlder: z.boolean().optional(),
   })
   .openapi("LogPage");
+
+export const LogSeqParam = z.object({
+  // At most 15 digits, so every accepted value is a safe integer.
+  seq: z.string().regex(/^[1-9][0-9]{0,14}$/, "must be a positive integer of at most 15 digits").openapi({ param: { name: "seq", in: "path" }, description: "Log sequence number", example: "42" }),
+});
+export const LogResponse = z
+  .object({ seq: z.number(), tool: z.string(), truncated: z.boolean(), text: z.string().openapi({ description: "The exact text the tool returned to the agent, redacted like log lines" }) })
+  .openapi("LogResponse");
+
+export const GroupParam = z.object({
+  name: z.string().min(1).max(200).openapi({ param: { name: "name", in: "path" }, description: "Group name", example: "kotlin" }),
+});
+export const GroupPrepareBody = z
+  .object({
+    graph: z.boolean().default(true).openapi({ description: "Build the Graphify graph" }),
+    force: z.boolean().default(false).openapi({ description: "Rebuild even when unchanged" }),
+    retryFailed: z.boolean().default(false).openapi({ description: "Queue only sources whose last prepare failed (state `failed` or `stale`)" }),
+  })
+  .openapi("GroupPrepare");
+export const GroupPrepareResult = z
+  .object({
+    group: z.string(),
+    sources: z.array(z.object({
+      id: z.string(),
+      outcome: z.enum(["queued", "skipped", "refused"]).openapi({ description: "`queued` runs in turn; `skipped` was not failed under retryFailed, or is already queued by another group run; `refused` names the code a single prepare would answer with" }),
+      position: z.number().optional().openapi({ description: "Queued: 1 runs first" }),
+      code: z.string().optional(),
+      error: z.string().optional(),
+    })),
+  })
+  .openapi("GroupPrepareResult");
+export const QueueView = z
+  .object({ queued: z.array(z.object({ id: z.string(), group: z.string(), position: z.number() })), running: z.string().nullable().openapi({ description: "The queued source preparing now, if the queue started it" }) })
+  .openapi("PrepareQueue");
 
 export const ImportResult = z
   .object({
@@ -433,6 +487,7 @@ export const ServerStatus = z
     project: z.string(),
     importing: z.boolean(),
     running: z.array(z.string()).openapi({ description: "Sources with a prepare or summary running in this server" }),
+    queued: z.array(z.string()).openapi({ description: "Sources waiting for a group update, in order" }),
     sources: z.record(z.string(), z.number()).openapi({ description: "Source count per state" }),
   })
   .openapi("ServerStatus");

@@ -27,7 +27,7 @@ export class PagedLogs {
       const page = parseHistory(raw, before ?? null);
       this.hasOlder = page.hasOlder;
       if (!this.initialized) {
-        this.live.seed(page.lines);
+        this.live.seed(page.lines, page.latest);
         this.initialized = true;
       } else {
         this.live.prepend(page.lines);
@@ -43,5 +43,7 @@ import { logPage } from './log-feed.ts';
 function parseHistory(value: unknown, before: number | null) {
   const page = logPage(value, 0);
   if (!('hasOlder' in page) || typeof page.hasOlder !== 'boolean' || (before !== null && page.lines.some(line => line.seq >= before)) || (page.hasOlder && !page.lines.length)) throw Error('Invalid log history page.');
-  return { lines: page.lines, hasOlder: page.hasOlder };
+  // The newest seq of the whole buffer: a filtered page's last match can be far behind it.
+  if (!Number.isSafeInteger(page.latest) || page.latest < page.cursor) throw Error('Invalid log history page.');
+  return { lines: page.lines, hasOlder: page.hasOlder, latest: page.latest };
 }

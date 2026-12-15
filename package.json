@@ -1,6 +1,6 @@
 {
   "name": "ai-docify",
-  "version": "0.4.1",
+  "version": "0.6.0",
   "module": "index.ts",
   "type": "module",
   "private": true,
@@ -17,8 +17,10 @@
     "@huggingface/transformers": "4.3.1",
     "@lucide/svelte": "1.70.0",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "bits-ui": "2.22.0",
     "bun-plugin-svelte": "0.0.6",
     "bun-plugin-tailwind": "0.1.2",
+    "geist": "1.10.0",
     "hono": "4.13.19",
     "js-tiktoken": "1.0.21",
     "node-html-markdown": "2.0.0",

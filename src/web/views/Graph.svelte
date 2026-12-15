@@ -1,22 +1,23 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { Maximize, Minus, Plus, Rotate3d, RotateCcw, Search as SearchIcon, X } from "@lucide/svelte";
-  import Group from "../components/Group.svelte";
-  import Row from "../components/Row.svelte";
-  import StatusChip from "../components/StatusChip.svelte";
-  import StatusIcon from "../components/StatusIcon.svelte";
-  import Toolbar from "../components/Toolbar.svelte";
+  import ViewToolbar from "../components/ViewToolbar.svelte";
+  import Inspector from "../components/Inspector.svelte";
+  import SectionTitle from "../components/SectionTitle.svelte";
+  import { Alert } from "../components/ui/alert/index.ts";
+  import { Badge } from "../components/ui/badge/index.ts";
+  import * as Select from "../components/ui/select/index.ts";
   import { api, errorText, type GraphView, type SourceInfo } from "../lib/api.ts";
+  import { labelBudget, labelCandidates, labelOpacity, placeLabels as placePills, type Box } from "../lib/graph-labels.ts";
+  import { nav } from "../lib/nav.svelte.ts";
   import { GraphRenderer, type Theme } from "../lib/graph-renderer.ts";
   import { createGraphSearch, isEmptyQuery, matchRanges, parseQuery, type MatchField } from "../lib/graph-search.ts";
   import { isEditableTarget } from "../lib/shortcuts.ts";
-  import { button, capsule, capsuleButton, cn, footnote, notice, panel, popup } from "../lib/ui.ts";
+  import { buttonVariants, cn, footnote, menuItem, menuSurface, nf } from "../lib/ui.ts";
 
   const STORE_KEY = "docify-graph-source";
   // Legend order; each type also has its own shape in the renderer.
   const NODE_TYPES = ["concept", "document", "code"];
-  const MAX_LABELS = 10;
-  const MAX_HUBS = 6;
   // Widest a node label gets, in CSS pixels: the selection's, then any other.
   const LABEL_MAX_MAIN = 240;
   const LABEL_MAX = 176;
@@ -25,7 +26,7 @@
   const HINTS = ["type:concept", "type:document", "type:code", "is:ungrounded", "links:>5", "page:", "group:"];
   const FIELD_NOTE: Record<MatchField, string> = { label: "", id: "Node id", page: "Page", group: "Group", text: "Passage", filter: "" };
   const MAX_LINKS = 8;
-  const MAX_MISSING = 8;
+  const MAX_MISSING = 6;
 
   let sources = $state<SourceInfo[] | null>(null);
   let sourceId = $state("");
@@ -35,7 +36,14 @@
   let renderError = $state("");
   let selected = $state(-1);
   let showAllLinks = $state(false);
-  let labels = $state<{ index: number; x: number; y: number; w: number; main: boolean }[]>([]);
+  let labels = $state<{ index: number; x: number; y: number; w: number; main: boolean; opacity: number }[]>([]);
+  // The hovered node is named in this tooltip, not a pill; null while nothing is hovered or it is off the canvas.
+  let tip = $state<{ index: number; x: number; y: number } | null>(null);
+  let tipEl = $state<HTMLElement | null>(null);
+  // Overlays the labels must not cover: the legend, the zoom controls, the tooltip.
+  let legendEl = $state<HTMLElement | null>(null);
+  let zoomEl = $state<HTMLElement | null>(null);
+  let showAllMissing = $state(false);
   let hovered = $state(-1);
   let query = $state("");
   let searchFocused = $state(false);
@@ -66,6 +74,14 @@
     }
     return out.sort((a, b) => graph!.nodes[b.other]!.degree - graph!.nodes[a.other]!.degree);
   });
+  const degrees = $derived(graph ? Float32Array.from(graph.nodes, (n) => n.degree) : new Float32Array());
+  // Search matches as a mask for labelCandidates.
+  const hitMask = $derived.by(() => {
+    if (!graph || !searching) return null;
+    const mask = new Uint8Array(graph.nodes.length);
+    for (const h of hits) mask[h.index] = 1;
+    return mask;
+  });
   // The three known types always, then any other type the graph holds (the renderer draws those as documents).
   const typeCounts = $derived.by(() => {
     const counts = new Map<string, number>(NODE_TYPES.map((t) => [t, 0]));
@@ -73,6 +89,17 @@
     return [...counts].filter(([type, count]) => NODE_TYPES.includes(type) || count > 0);
   });
   const missing = $derived(graph?.stats.missingDocuments ?? []);
+  // Reach comes from the renderer, which skips hidden nodes. Set when the selection, the hidden types or the
+  // renderer change; `renderer` is a plain variable, so this is an effect rather than a derived value.
+  let nodeReach = $state<{ two: number; three: number } | null>(null);
+  $effect(() => {
+    void rendererVersion;
+    void hiddenTypes;
+    nodeReach = selected >= 0 ? (renderer?.reach(selected) ?? null) : null;
+  });
+  // Out and in counts as the server reports them on each node.
+  const linkCounts = $derived(node && typeof node.out === "number" && typeof node.in === "number" ? { out: node.out, in: node.in } : null);
+  const ungrounded = $derived(graph ? graph.stats.nodes - graph.stats.grounded : 0);
 
   // Search runs in the browser over the graph already loaded; it never calls the server.
   const searcher = $derived(
@@ -96,15 +123,6 @@
   // A hidden type is left out, so a result never leads to a node that is not drawn.
   const hits = $derived(searcher && graph && searching ? searcher.search(parsed).filter((h) => !hiddenTypes.includes(graph!.nodes[h.index]!.type)) : []);
   const listOpen = $derived(searchFocused && drawn);
-  // Best-connected nodes first, for the labels shown when nothing else asks for one.
-  const hubs = $derived(
-    (graph?.nodes ?? [])
-      .map((n, index) => ({ index, degree: n.degree }))
-      .filter((n) => n.degree > 1)
-      .sort((a, b) => b.degree - a.degree)
-      .slice(0, 40)
-      .map((n) => n.index),
-  );
 
   const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -122,49 +140,46 @@
     return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
   }
 
-  // Labels, in order of importance: the selection, the hovered node, then the selection's best-connected
-  // neighbours, or the search matches, or the hubs in view. Any that would overlap an earlier one is skipped.
+  // Labels come from graph-labels.ts: which nodes get a pill, where it goes clear of the overlays, and how
+  // strongly it shows. The hovered node gets the tooltip instead of a pill.
   function placeLabels(screen: Float32Array) {
-    if (!graph || !stage) {
+    const r = renderer;
+    if (!graph || !stage || !r) {
       if (labels.length) labels = [];
+      tip = null;
       return;
     }
     const width = stage.clientWidth;
     const height = stage.clientHeight;
-    const inView = (index: number) => !!screen[index * 4 + 3] && screen[index * 4]! >= 0 && screen[index * 4]! <= width && screen[index * 4 + 1]! >= 0 && screen[index * 4 + 1]! <= height;
-    const ids: number[] = [];
-    const add = (index: number) => {
-      if (index >= 0 && !ids.includes(index)) ids.push(index);
-    };
-    add(selected);
-    add(hovered);
-    if (selected >= 0) for (const l of links.slice(0, MAX_LABELS)) add(l.other);
-    else if (searching) for (const h of hits.slice(0, MAX_LABELS)) add(h.index);
-    else {
-      let shown = 0;
-      for (const index of hubs) {
-        if (shown >= MAX_HUBS) break;
-        if (!inView(index)) continue;
-        add(index);
-        shown++;
-      }
-    }
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
-    const next: typeof labels = [];
-    for (const index of ids) {
-      if (!inView(index)) continue;
-      const main = index === selected;
-      const text = graph.nodes[index]!.label;
-      // An estimate, used to centre the label and to keep labels apart; the real width is capped in CSS.
-      const w = Math.min(main ? LABEL_MAX_MAIN : LABEL_MAX, text.length * (main ? 7.2 : 6.5) + 16);
-      const h = main ? 22 : 19;
-      const x = Math.max(4, Math.min(width - w - 4, screen[index * 4]! - w / 2));
-      const y = screen[index * 4 + 1]! + (main ? 12 : 8);
-      if (placed.some((r) => x < r.x + r.w + 4 && x + w + 4 > r.x && y < r.y + r.h + 2 && y + h + 2 > r.y)) continue;
-      placed.push({ x, y, w, h });
-      next.push({ index, x, y, w, main });
-    }
-    labels = next;
+    const inView = (i: number) => !!screen[i * 4 + 3] && screen[i * 4]! >= 0 && screen[i * 4]! <= width && screen[i * 4 + 1]! >= 0 && screen[i * 4 + 1]! <= height;
+    // The tooltip sits above the hovered node, clear of its shape.
+    tip = hovered >= 0 && inView(hovered) ? { index: hovered, x: screen[hovered * 4]!, y: Math.max(4, screen[hovered * 4 + 1]! - r.nodeRadius(hovered) - 34) } : null;
+    const box = stage.getBoundingClientRect();
+    const PAD = 6;
+    const obstacles: Box[] = [legendEl, zoomEl, tip ? tipEl : null]
+      .filter((el): el is HTMLElement => !!el)
+      .map((el) => {
+        const rect = el.getBoundingClientRect();
+        return [rect.left - box.left - PAD, rect.top - box.top - PAD, rect.right - box.left + PAD, rect.bottom - box.top + PAD];
+      });
+    const hops = r.hops();
+    const ids = labelCandidates({ degree: degrees, inView, radius: (i) => r.nodeRadius(i), fog: (i) => r.fog[i] ?? 0, selected, hovered, hops, highlight: hitMask });
+    const points = ids.map((index) => {
+      const strong = index === selected;
+      const text = graph!.nodes[index]!.label;
+      // An estimate of the pill width at 12 px; the real width is capped in CSS at the same maximum.
+      const w = Math.min(strong ? LABEL_MAX_MAIN : LABEL_MAX, Math.ceil(text.length * 6.6 + 14));
+      return { index, x: screen[index * 4]!, y: screen[index * 4 + 1]!, radius: r.nodeRadius(index), width: w, height: 20, strong };
+    });
+    const focused = selected >= 0 || hovered >= 0 || searching;
+    labels = placePills(points, { width, height, obstacles, max: focused ? 30 : labelBudget(width, height) }).map((p) => ({
+      index: p.index,
+      x: p.x,
+      y: p.y,
+      w: p.width,
+      main: p.strong,
+      opacity: labelOpacity(p.strong, r.fog[p.index] ?? 0, hops?.[p.index] ?? 255),
+    }));
   }
 
   function select(index: number, center = true) {
@@ -295,6 +310,7 @@
     const token = ++loadToken;
     sourceId = id;
     selected = -1;
+    showAllMissing = false;
     error = "";
     renderError = "";
     loading = true;
@@ -359,7 +375,10 @@
       } catch {
         // storage blocked
       }
-      const first = sources.find((s) => s.id === stored) ?? withGraph[0] ?? sources[0];
+      // "Open in Graph" on a source page names the source; otherwise the last one viewed here.
+      const asked = nav.graphSource;
+      nav.graphSource = null;
+      const first = sources.find((s) => s.id === asked) ?? sources.find((s) => s.id === stored) ?? withGraph[0] ?? sources[0];
       if (first) await load(first.id);
     })();
 
@@ -377,14 +396,16 @@
   });
 </script>
 
-{#snippet shape(type: string)}
-  <svg width="12" height="12" viewBox="0 0 12 12" class="shrink-0" aria-hidden="true">
+{#snippet shape(type: string, hollow = false, size = 12)}
+  <!-- Teal circle, amber rounded square, berry diamond; a node with no grounding passage is hollow. -->
+  {@const color = `var(--hig-node-${NODE_TYPES.includes(type) ? type : "document"})`}
+  <svg width={size} height={size} viewBox="0 0 12 12" class="shrink-0" aria-hidden="true">
     {#if type === "concept"}
-      <circle cx="6" cy="6" r="5" class="fill-[var(--hig-node-concept)]" />
+      <circle cx="6" cy="6" r="5" style:fill={hollow ? `color-mix(in oklch, ${color} 18%, var(--graph-canvas))` : color} style:stroke={hollow ? color : "none"} stroke-width="1.5" />
     {:else if type === "code"}
-      <path d="M6 0.5 11.5 6 6 11.5 0.5 6z" class="fill-[var(--hig-node-code)]" />
+      <path d="M6 0.8 11.2 6 6 11.2 0.8 6z" style:fill={hollow ? `color-mix(in oklch, ${color} 18%, var(--graph-canvas))` : color} style:stroke={hollow ? color : "none"} stroke-width="1.5" />
     {:else}
-      <rect x="1" y="1" width="10" height="10" rx="2" class="fill-[var(--hig-node-document)]" />
+      <rect x="1" y="1" width="10" height="10" rx="2.5" style:fill={hollow ? `color-mix(in oklch, ${color} 18%, var(--graph-canvas))` : color} style:stroke={hollow ? color : "none"} stroke-width="1.5" />
     {/if}
   </svg>
 {/snippet}
@@ -392,356 +413,304 @@
 <svelte:window onkeydown={viewKey} />
 
 <div class="flex min-h-0 flex-1 flex-col">
-  <Toolbar>
-    <select
-      class={popup({ class: "h-[30px] max-w-64 rounded-full pl-3.5 font-mono text-[12px]" })}
-      aria-label="Source"
-      value={sourceId}
-      disabled={!sources?.length}
-      onchange={(e) => load((e.currentTarget as HTMLSelectElement).value)}
-    >
-      {#each sources ?? [] as s (s.id)}
-        <option value={s.id}>{s.id}{hasGraph(s) ? "" : " (no graph)"}</option>
-      {/each}
-    </select>
-    {#if graph?.graphStatus === "ok" || graph?.graphStatus === "partial"}
-      <StatusChip tone={graph.graphStatus === "ok" ? "ok" : "warn"} label={graph.graphStatus === "ok" ? "Complete" : "Partial"} />
-      <span class={cn(footnote, "hidden truncate tabular-nums sm:inline")}>
-        {graph.stats.nodes} nodes · {graph.stats.edges} links · {graph.stats.grounded} grounded
-      </span>
-    {/if}
-    <span class="flex-1"></span>
-    {#if drawn && graph}
-      <!-- Search sits at the trailing side of the toolbar; results open under it and the inspector keeps the selection. -->
-      <div class="relative w-[300px] max-w-full min-w-[120px] shrink">
-        <div class={capsule({ class: "w-full gap-2 pr-1 pl-3 focus-within:ring-[3px] focus-within:ring-accent-soft" })} role="search">
-          <SearchIcon size={15} strokeWidth={1.75} class="shrink-0 text-label2" aria-hidden="true" />
-          <input
-            bind:this={searchInput}
-            class="h-full min-w-0 flex-1 bg-transparent text-[13px] text-label placeholder:text-label2 focus:outline-none"
-            type="text"
-            placeholder="Find nodes"
-            aria-label="Find nodes"
-            role="combobox"
-            aria-expanded={listOpen}
-            aria-controls="graph-search-results"
-            aria-autocomplete="list"
-            aria-activedescendant={listOpen && hits.length ? `graph-hit-${active}` : undefined}
-            autocomplete="off"
-            spellcheck="false"
-            bind:value={query}
-            oninput={() => (active = 0)}
-            onfocus={() => (searchFocused = true)}
-            onblur={() => (searchFocused = false)}
-            onkeydown={searchKey}
-          />
-          {#if searching}
-            <span class={cn(footnote, "shrink-0 whitespace-nowrap tabular-nums")} role="status">{hits.length ? plural(hits.length, "match", "matches") : "No matches"}</span>
-          {/if}
-          {#if query}
-            <button type="button" class="grid size-[22px] shrink-0 place-items-center rounded-full text-label2 transition-colors hover:bg-fill hover:text-label" title="Clear search" aria-label="Clear search" onclick={() => { query = ""; searchInput?.focus(); }}>
-              <X size={13} aria-hidden="true" />
-            </button>
-          {:else}
-            <kbd class="mr-1.5 shrink-0 rounded border border-sep px-1 font-sans text-[11px] leading-4 text-label2" title="Press / to search">/</kbd>
-          {/if}
-        </div>
-        {#if listOpen}
-          <!-- mousedown is cancelled so a click here does not take focus from the field and close the list. -->
-          <div
-            class="absolute top-[36px] right-0 z-20 flex max-h-[min(440px,60vh)] w-[min(380px,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-xl border border-sep/70 bg-surface shadow-float"
-            role="presentation"
-            onmousedown={(e) => e.preventDefault()}
-          >
-            {#if !searching}
-              <div id="graph-search-results" class="px-3.5 py-3" role="listbox" aria-label="Search filters">
-                <p class={footnote}>Type to search labels, pages, groups and grounding passages. Narrow the result with a filter:</p>
-                <div class="mt-2 flex flex-wrap gap-1.5">
-                  {#each HINTS as hint (hint)}
-                    <button type="button" role="option" aria-selected="false" class="rounded-md bg-fill2 px-2 py-1 font-mono text-[12px] text-label transition-colors hover:bg-fill" onclick={() => addHint(hint)}>{hint}</button>
+  <ViewToolbar title="Graph" inspector="graph">
+    {#snippet center()}
+      <Select.Root type="single" value={sourceId} onValueChange={(v) => v && load(v)} items={(sources ?? []).map((s) => ({ value: s.id, label: s.id }))} disabled={!sources?.length}>
+        <Select.Trigger class="w-[240px] max-md:w-[160px]" aria-label={`Source: ${sourceId || "none"}`}>
+          <span class="min-w-0 flex-1 truncate text-left font-mono text-[12px]">{sourceId || "No source"}</span>
+        </Select.Trigger>
+        <Select.Content class="w-[280px]" align="start">
+          {#each sources ?? [] as s (s.id)}<Select.Item value={s.id} label={s.id} note={hasGraph(s) ? undefined : "no graph"} />{/each}
+        </Select.Content>
+      </Select.Root>
+      {#if graph?.graphStatus === "ok" || graph?.graphStatus === "partial"}
+        <Badge tone={graph.graphStatus === "ok" ? "ok" : "warn"} label={graph.graphStatus === "ok" ? "Complete" : "Partial"} />
+        <span class="hidden truncate font-mono text-[12px] text-muted-foreground xl:inline">{nf(graph.stats.nodes)} nodes · {nf(graph.stats.edges)} links · {nf(graph.stats.grounded)} grounded</span>
+      {/if}
+      {#if drawn && graph}
+        <!-- Results open under the field; the inspector keeps the selection. -->
+        <div class="relative ml-2 w-[240px] min-w-[120px] shrink max-md:hidden">
+          <label class="flex h-8 items-center gap-2 rounded-md border border-input bg-background px-2.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20">
+            <SearchIcon size={16} strokeWidth={1.75} class="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="sr-only">Find nodes</span>
+            <input
+              bind:this={searchInput}
+              class="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+              type="text"
+              placeholder="Find nodes"
+              role="combobox"
+              aria-expanded={listOpen}
+              aria-controls="graph-search-results"
+              aria-autocomplete="list"
+              aria-activedescendant={listOpen && hits.length ? `graph-hit-${active}` : undefined}
+              autocomplete="off"
+              spellcheck="false"
+              bind:value={query}
+              oninput={() => (active = 0)}
+              onfocus={() => (searchFocused = true)}
+              onblur={() => (searchFocused = false)}
+              onkeydown={searchKey}
+            />
+            {#if query}
+              <button type="button" class="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" title="Clear search" aria-label="Clear search" onclick={() => ((query = ""), searchInput?.focus())}><X size={14} strokeWidth={1.75} /></button>
+            {:else}
+              <kbd class="font-mono text-[12px] text-muted-foreground" title="Press / to search">/</kbd>
+            {/if}
+          </label>
+          {#if listOpen}
+            <!-- mousedown is cancelled so a click here does not take focus from the field and close the list. -->
+            <div class={cn(menuSurface, "absolute top-full right-0 mt-1 flex max-h-[min(440px,60vh)] w-[min(380px,calc(100vw-2.5rem))] flex-col overflow-hidden p-0")} role="presentation" onmousedown={(e) => e.preventDefault()}>
+              {#if !searching}
+                <div id="graph-search-results" class="px-3 py-3" role="listbox" aria-label="Search filters">
+                  <p class={footnote}>Type to search labels, pages, groups and grounding passages. Narrow the result with a filter:</p>
+                  <div class="mt-2 flex flex-wrap gap-1.5">
+                    {#each HINTS as hint (hint)}
+                      <button type="button" role="option" aria-selected="false" class="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[12px] hover:bg-muted" onclick={() => addHint(hint)}>{hint}</button>
+                    {/each}
+                  </div>
+                </div>
+              {:else if !hits.length}
+                <div id="graph-search-results" role="listbox" aria-label="Matching nodes">
+                  <p class="px-3 py-2.5 text-[13px] text-muted-foreground">No node matches. Hidden node types are left out.</p>
+                </div>
+              {:else}
+                <div id="graph-search-results" class="min-h-0 flex-1 overflow-y-auto p-1" role="listbox" aria-label="Matching nodes">
+                  {#each hits.slice(0, MAX_RESULTS) as hit, k (hit.index)}
+                    {@const n = graph.nodes[hit.index]!}
+                    <button type="button" id={`graph-hit-${k}`} role="option" aria-selected={k === active} class={cn(menuItem, "items-start py-1.5 hover:bg-muted", k === active && "bg-muted")} onclick={() => goToHit(k)}>
+                      <span class="mt-1">{@render shape(n.type, n.grounding === null, 8)}</span>
+                      <span class="min-w-0 flex-1">
+                        <span class="block truncate">
+                          {#each pieces(n.label) as part, i (i)}{#if part.hit}<mark class="bg-transparent font-semibold text-primary">{part.text}</mark>{:else}{part.text}{/if}{/each}
+                        </span>
+                        {#if hit.field === "text"}
+                          <span class="block truncate text-[12px] text-muted-foreground">{#each pieces(passageSnippet(hit.index)) as part, i (i)}{#if part.hit}<mark class="bg-transparent font-semibold text-foreground">{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
+                        {:else if hit.field === "group" && n.group >= 0}
+                          <span class="block truncate text-[12px] text-muted-foreground">{graph.groups[n.group]?.label}</span>
+                        {:else if hit.field === "id"}
+                          <span class="block truncate font-mono text-[12px] text-muted-foreground">{n.id}</span>
+                        {:else if n.page}
+                          <span class="block truncate font-mono text-[12px] text-muted-foreground">{n.page}</span>
+                        {/if}
+                      </span>
+                      <span class="mt-0.5 shrink-0 text-[12px] text-muted-foreground">{FIELD_NOTE[hit.field] || capitalize(n.type)}</span>
+                    </button>
                   {/each}
                 </div>
-              </div>
-            {:else if !hits.length}
-              <div id="graph-search-results" role="listbox" aria-label="Matching nodes">
-                <p class="px-3.5 py-3 text-[13px] text-label2">No node matches. Hidden node types are left out.</p>
-              </div>
-            {:else}
-              <div id="graph-search-results" class="min-h-0 flex-1 overflow-y-auto py-1" role="listbox" aria-label="Matching nodes">
-                {#each hits.slice(0, MAX_RESULTS) as hit, k (hit.index)}
-                  {@const n = graph.nodes[hit.index]!}
-                  <button
-                    type="button"
-                    id={`graph-hit-${k}`}
-                    role="option"
-                    aria-selected={k === active}
-                    class={cn("flex w-full items-start gap-2 px-3.5 py-1.5 text-left transition-colors hover:bg-fill/60", k === active && "bg-accent-soft hover:bg-accent-soft")}
-                    onclick={() => goToHit(k)}
-                  >
-                    <span class="mt-1">{@render shape(n.type)}</span>
-                    <span class="min-w-0 flex-1">
-                      <span class="block truncate text-[13px] text-label">
-                        {#each pieces(n.label) as part, i (i)}{#if part.hit}<mark class="rounded-[3px] bg-transparent font-semibold text-accent-text">{part.text}</mark>{:else}{part.text}{/if}{/each}
-                      </span>
-                      {#if hit.field === "text"}
-                        <span class="block truncate text-[11px] leading-[14px] text-label2">
-                          {#each pieces(passageSnippet(hit.index)) as part, i (i)}{#if part.hit}<mark class="bg-transparent font-semibold text-label">{part.text}</mark>{:else}{part.text}{/if}{/each}
-                        </span>
-                      {:else if hit.field === "group" && n.group >= 0}
-                        <span class="block truncate text-[11px] leading-[14px] text-label2">{graph.groups[n.group]?.label}</span>
-                      {:else if hit.field === "id"}
-                        <span class="block truncate font-mono text-[11px] leading-[14px] text-label2">{n.id}</span>
-                      {:else if n.page}
-                        <span class="block truncate font-mono text-[11px] leading-[14px] text-label2">{n.page}</span>
-                      {/if}
-                    </span>
-                    {#if FIELD_NOTE[hit.field]}<span class="mt-0.5 shrink-0 text-[11px] text-label2">{FIELD_NOTE[hit.field]}</span>{/if}
-                  </button>
-                {/each}
-              </div>
-              <div class="flex shrink-0 items-center gap-3 border-t border-sep/60 px-3.5 py-2">
-                <button type="button" class={button({ intent: "link", size: "xs" })} onclick={showAllHits}>Show All in View</button>
-                <span class={cn(footnote, "ml-auto")}>
-                  {hits.length > MAX_RESULTS ? `First ${MAX_RESULTS} of ${hits.length}` : "↑ ↓ to step, Return to go"}
-                </span>
-              </div>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    {/if}
-  </Toolbar>
+                <div class="flex shrink-0 items-center gap-3 border-t border-border px-3 py-2">
+                  <button type="button" class={buttonVariants({ variant: "link" })} onclick={showAllHits}>Show All in View</button>
+                  <span class={cn(footnote, "ml-auto")}>{hits.length > MAX_RESULTS ? `First ${MAX_RESULTS} of ${hits.length}` : "↑ ↓ to step, Return to go"}</span>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+  </ViewToolbar>
 
-  <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-4 pb-4 pl-5 lg:flex-row lg:overflow-hidden">
-    <div bind:this={stage} class={panel({ class: "relative min-h-[420px] min-w-0 flex-1 overflow-hidden" })}>
+  <div class="flex min-h-0 flex-1 max-lg:flex-col max-lg:overflow-y-auto">
+    <section bind:this={stage} class="relative min-h-[420px] min-w-0 flex-1 overflow-hidden bg-graph-canvas" aria-label="Graph canvas">
       {#if graph && drawn}
         <!-- A new canvas per graph: dispose() loses the old WebGL context, and a lost context cannot be reused. -->
         {#key `${graph.source}:${graph.generation}`}
           <canvas
             bind:this={canvas}
             tabindex="0"
-            class="block size-full touch-none rounded-[10px] focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+            class="block size-full touch-none cursor-grab focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             aria-label={`Semantic graph of ${graph.source}, ${graph.stats.nodes} nodes. Arrow keys orbit, W A S D fly, plus and minus zoom.`}
           ></canvas>
         {/key}
         <div class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
           {#each labels as l (l.index)}
             <span
-              class={cn(
-                "absolute truncate rounded-md px-1.5 py-0.5",
-                l.main ? "bg-label text-[12px] font-semibold text-surface shadow-float" : "bg-glass text-[11px] text-label backdrop-blur-xl",
-              )}
+              class={cn("absolute h-5 truncate rounded-md border bg-card px-1.5 text-[12px] leading-[18px] font-medium text-foreground", l.main ? "border-primary/55 font-semibold" : "border-border")}
               style:left={`${l.x}px`}
               style:top={`${l.y}px`}
-              style:max-width={`${l.main ? LABEL_MAX_MAIN : LABEL_MAX}px`}>{graph.nodes[l.index]?.label}</span
+              style:max-width={`${l.main ? LABEL_MAX_MAIN : LABEL_MAX}px`}
+              style:opacity={l.opacity}>{graph.nodes[l.index]?.label}</span
             >
           {/each}
+          {#if tip}
+            {@const t = graph.nodes[tip.index]}
+            {#if t}
+              <span
+                bind:this={tipEl}
+                class="absolute z-[5] flex h-[26px] max-w-[320px] -translate-x-1/2 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[12px] font-medium whitespace-nowrap shadow-[0_4px_12px_oklch(0_0_0/10%)]"
+                style:left={`${tip.x}px`}
+                style:top={`${tip.y}px`}
+                >{@render shape(t.type, t.grounding === null, 10)}<span class="truncate">{t.label}</span><span class="font-mono text-muted-foreground">{t.degree}</span></span
+              >
+            {/if}
+          {/if}
         </div>
 
-        <!-- Legend: glass is allowed here because it floats over the graph. -->
-        <div class="absolute top-3 left-3 hidden rounded-xl border border-white/40 bg-glass px-1.5 py-2.5 shadow-float backdrop-blur-xl backdrop-saturate-150 sm:block dark:border-white/10">
-          <div class={cn(footnote, "mx-1.5 mb-1 font-semibold")}>Node type</div>
-          {#each typeCounts as [type, count] (type)}
-            {@const off = hiddenTypes.includes(type)}
-            <!-- Each row shows or hides its type. The state is in the wording and the strike, not only the fade. -->
-            <button
-              type="button"
-              class="flex h-6 w-full items-center gap-2 rounded-md px-1.5 text-left text-[13px] text-label transition-colors hover:bg-fill/60 disabled:pointer-events-none"
-              aria-pressed={!off}
-              title={off ? `Show ${type} nodes` : `Hide ${type} nodes`}
-              disabled={!count}
-              onclick={() => toggleType(type)}
-            >
-              <span class={cn(off && "opacity-35")}>{@render shape(type)}</span>
-              <span class={cn(off && "text-label2 line-through")}>{capitalize(type)}</span>
-              <span class={cn(footnote, "ml-auto pl-4 font-mono tabular-nums")}>{off ? "hidden" : count}</span>
-            </button>
-          {/each}
-          <p class={cn(footnote, "mx-1.5 mt-1.5 max-w-[190px]")}>Faded nodes have no grounding passage: no passage matched their label.</p>
+        <div bind:this={legendEl} class="absolute bottom-4 left-4 hidden w-[232px] rounded-xl border border-border bg-card p-2 sm:block">
+          <p class="px-1.5 pt-0.5 pb-1 text-[12px] font-medium text-muted-foreground">Node type</p>
+          <ul class="flex flex-col">
+            {#each typeCounts as [type, count] (type)}
+              {@const off = hiddenTypes.includes(type)}
+              <!-- Each row shows or hides its type. The state is in the wording and the strike, not only the fade. -->
+              <li>
+                <button
+                  type="button"
+                  class={cn("flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] hover:bg-muted disabled:pointer-events-none", off && "text-muted-foreground")}
+                  aria-pressed={!off}
+                  aria-label={`${off ? "Show" : "Hide"} ${type} nodes`}
+                  disabled={!count}
+                  onclick={() => toggleType(type)}
+                >
+                  {#if off}<span class="size-2.5 shrink-0 rounded-sm border-[1.5px] border-muted-foreground" aria-hidden="true"></span>{:else}{@render shape(type, false, 10)}{/if}
+                  <span class={cn("flex-1", off && "line-through")}>{capitalize(type)}</span>
+                  <span class="font-mono text-[12px] text-muted-foreground">{off ? "hidden" : nf(count)}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+          <div class="mt-1 flex items-center gap-2 border-t border-border px-1.5 pt-2 text-[13px]">
+            <span class="size-2.5 shrink-0 rounded-full border-[1.5px] border-muted-foreground" aria-hidden="true"></span>
+            <span class="flex-1">No grounding</span>
+            <span class="font-mono text-[12px] text-muted-foreground">{nf(ungrounded)}</span>
+          </div>
+          <p class="mt-1 px-1.5 pb-0.5 text-[12px] leading-4 text-muted-foreground">Hollow nodes have no grounding passage. Size follows links. A selection lights links up to 3 steps out, fainter with each step. Drag to turn, Shift-drag to pan.</p>
         </div>
 
-        <!-- View controls float over the graph, so they are glass like the legend. -->
-        <div class={capsule({ class: "absolute right-3 bottom-3" })} role="toolbar" aria-label="View">
-          <button type="button" class={capsuleButton({ class: "w-[30px] px-0" })} title="Zoom out (-)" aria-label="Zoom out" onclick={() => renderer?.zoomBy(1 / 0.7)}><Minus size={15} aria-hidden="true" /></button>
-          <button type="button" class={capsuleButton({ class: "w-[30px] px-0" })} title="Zoom in (+)" aria-label="Zoom in" onclick={() => renderer?.zoomBy(0.7)}><Plus size={15} aria-hidden="true" /></button>
-          <button type="button" class={capsuleButton({ class: "w-[30px] px-0" })} title="Fit graph in view (F)" aria-label="Fit graph in view" onclick={() => renderer?.frameNodes()}><Maximize size={14} aria-hidden="true" /></button>
-          <button type="button" class={capsuleButton({ class: "w-[30px] px-0" })} title="Reset view (0)" aria-label="Reset view" onclick={() => renderer?.resetCamera()}><RotateCcw size={14} aria-hidden="true" /></button>
+        <div bind:this={zoomEl} class="absolute right-4 bottom-4 flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.5" role="toolbar" aria-label="View">
+          <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} title="Zoom out (-)" aria-label="Zoom out" onclick={() => renderer?.zoomBy(1 / 0.7)}><Minus size={16} strokeWidth={1.75} /></button>
+          <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} title="Zoom in (+)" aria-label="Zoom in" onclick={() => renderer?.zoomBy(0.7)}><Plus size={16} strokeWidth={1.75} /></button>
+          <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} title="Fit graph in view (F)" aria-label="Fit graph in view" onclick={() => renderer?.frameNodes()}><Maximize size={16} strokeWidth={1.75} /></button>
+          <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} title="Reset view (0)" aria-label="Reset view" onclick={() => renderer?.resetCamera()}><RotateCcw size={16} strokeWidth={1.75} /></button>
           {#if !reduceMotion}
-            <button
-              type="button"
-              class={capsuleButton({ class: cn("w-[30px] px-0", autoRotate && "bg-accent-soft text-accent-text hover:bg-accent-soft") })}
-              title={autoRotate ? "Stop rotating" : "Rotate slowly"}
-              aria-label="Rotate slowly"
-              aria-pressed={autoRotate}
-              onclick={() => (autoRotate = !autoRotate)}><Rotate3d size={15} aria-hidden="true" /></button
-            >
+            <span class="mx-0.5 h-5 w-px bg-border" aria-hidden="true"></span>
+            <button type="button" class={buttonVariants({ variant: "icon", size: "icon" })} title={autoRotate ? "Stop rotating" : "Rotate slowly"} aria-label="Rotate slowly" aria-pressed={autoRotate} onclick={() => (autoRotate = !autoRotate)}><Rotate3d size={16} strokeWidth={1.75} /></button>
           {/if}
         </div>
       {:else}
         <div class="grid size-full place-items-center p-6">
           <div class="w-full max-w-md">
             {#if error}
-              <div class={notice({ tone: "bad" })} role="alert"><StatusIcon tone="bad" class="mt-0.5" /><p class="min-w-0 break-words">{error}</p></div>
+              <Alert tone="bad">{error}</Alert>
             {:else if renderError}
-              <div class={notice({ tone: "bad" })} role="alert">
-                <StatusIcon tone="bad" class="mt-0.5" />
-                <div class="min-w-0"><p class="font-semibold">The graph cannot be drawn here.</p><p class="mt-1 break-words">{renderError}</p></div>
-              </div>
+              <Alert tone="bad" title="The graph cannot be drawn here.">{renderError}</Alert>
             {:else if sources === null || loading}
-              <p class="text-center text-[13px] text-label2" role="status">Loading graph…</p>
+              <p class="text-center text-[13px] text-muted-foreground" role="status">Loading graph…</p>
             {:else if !sources.length}
-              <div class={notice({ tone: "info", class: "bg-fill2" })}><StatusIcon tone="info" class="mt-0.5" /><p>No sources yet. Add one and prepare it with a graph.</p></div>
+              <Alert tone="neutral">No sources yet. Add one and prepare it with a graph.</Alert>
             {:else if !graph?.generation}
-              <div class={notice({ tone: "info", class: "bg-fill2" })}>
-                <StatusIcon tone="info" class="mt-0.5" />
-                <p class="min-w-0"><span class="font-mono text-label">{sourceId}</span> is not prepared yet. Prepare it to build its graph.</p>
-              </div>
+              <Alert tone="neutral"><span class="font-mono">{sourceId}</span> is not prepared yet. Prepare it to build its graph.</Alert>
             {:else if graph.graphStatus === "skipped" && graph.stats.ignoredDocuments}
-              <div class={notice({ tone: "info", class: "bg-fill2" })}>
-                <StatusIcon tone="info" class="mt-0.5" />
-                <p class="min-w-0">Every page of <span class="font-mono text-label">{sourceId}</span> matches its graph ignore patterns, so no graph was built. Change the patterns on the source page, then update it.</p>
-              </div>
+              <Alert tone="neutral">Every page of <span class="font-mono">{sourceId}</span> matches its graph ignore patterns, so no graph was built. Change the patterns on the source page, then update it.</Alert>
             {:else}
-              <div class={notice({ tone: "info", class: "bg-fill2" })}>
-                <StatusIcon tone="info" class="mt-0.5" />
-                <p class="min-w-0"><span class="font-mono text-label">{sourceId}</span> was prepared without a graph. Prepare it again with a graph to see one here.</p>
-              </div>
+              <Alert tone="neutral"><span class="font-mono">{sourceId}</span> was prepared without a graph. Prepare it again with a graph to see one here.</Alert>
             {/if}
           </div>
         </div>
       {/if}
-    </div>
+    </section>
 
-    <aside class="w-full shrink-0 lg:w-[320px] lg:overflow-y-auto" aria-label="Graph inspector">
-      <Group title="Selected node" class="[&>h3]:mt-1">
+    <Inspector key="graph">
+      <section>
+        <SectionTitle title="Selected node">
+          {#snippet extra()}
+            {#if node}<button type="button" class={buttonVariants({ variant: "icon", size: "icon-xs" })} title="Clear selection" aria-label="Clear selection" onclick={() => select(-1)}><X size={16} strokeWidth={1.75} /></button>{/if}
+          {/snippet}
+        </SectionTitle>
         {#if graph && node}
-          <div class="flex items-start gap-2 px-3.5 py-2.5">
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                {@render shape(node.type)}
-                <h2 class="min-w-0 text-[15px] leading-5 font-semibold break-words text-label">{node.label}</h2>
-              </div>
-              <p class={cn(footnote, "mt-0.5")}>{capitalize(node.type)}</p>
-              {#if node.page}<p class={cn(footnote, "mt-0.5 font-mono break-all")}>{node.page}</p>{/if}
-              {#if node.url}<p class={cn(footnote, "mt-0.5 truncate")} title={node.url}>{node.url}</p>{/if}
-            </div>
-            <button type="button" class={button({ intent: "ghost", size: "sm", class: "-mr-1.5 size-7 px-0 text-label2" })} title="Clear selection" aria-label="Clear selection" onclick={() => select(-1)}>
-              <X size={16} aria-hidden="true" />
-            </button>
-          </div>
-          <Row label="Grounding passage" sub={node.grounding ? plural(node.grounding.passages, "passage", "passages") : undefined}>
+          <div class="rounded-xl border border-border bg-card p-3">
+            <p class="flex items-start gap-2 font-medium"><span class="mt-[5px]">{@render shape(node.type, node.grounding === null, 10)}</span><span class="min-w-0 break-words">{node.label}</span></p>
+            <div class="mt-1.5 flex flex-wrap gap-1.5"><Badge tone="neutral" dot={false} label={capitalize(node.type)} />{#if !node.grounding}<Badge tone="neutral" dot={false} label="No grounding" />{/if}</div>
+            <dl class="mt-3 grid grid-cols-[64px_1fr] gap-x-2 gap-y-1.5 text-[13px]">
+              <dt class="text-muted-foreground">Page</dt><dd class="font-mono text-[12px] leading-5 break-all">{node.page || "None"}</dd>
+              {#if linkCounts}<dt class="text-muted-foreground">Links</dt><dd class="font-mono">{linkCounts.out} out · {linkCounts.in} in</dd>{/if}
+              {#if nodeReach}<dt class="text-muted-foreground">Reach</dt><dd>{nf(nodeReach.two)} within 2 links · {nf(nodeReach.three)} within 3</dd>{/if}
+              <dt class="text-muted-foreground">Group</dt>
+              <dd class="break-words">{#if node.group >= 0}<button type="button" class="text-left text-primary hover:underline" onclick={() => showGroup(graph!.groups[node.group]!.label)}>{graph.groups[node.group]?.label}</button>{:else}<span class="text-muted-foreground">None</span>{/if}</dd>
+              {#if node.grounding}<dt class="text-muted-foreground">Passage</dt><dd class="truncate font-mono text-[12px] leading-5" title={node.grounding.passage}>{node.grounding.passage}</dd>{/if}
+            </dl>
             {#if node.grounding}
-              <span class="min-w-0 truncate font-mono text-[12px] text-label2" title={node.grounding.passage}>{node.grounding.passage}</span>
-            {:else}
-              <span class="text-label2">None</span>
-            {/if}
-          </Row>
-          <Row label="Links"><span class="font-mono text-label2 tabular-nums">{node.degree}</span></Row>
-          <Row label="Group"><span class="min-w-0 truncate text-right text-label2">{node.group >= 0 ? graph.groups[node.group]?.label : "None"}</span></Row>
-          <Row label="Node id"><span class="min-w-0 truncate font-mono text-[12px] text-label2" title={node.id}>{node.id}</span></Row>
-        {:else}
-          <Row>
-            <p class="text-[13px] text-label2">
-              {graph?.nodes.length ? "Click a node to see the page it came from, the passage that grounds it, and what it links to." : "No node selected."}
-            </p>
-          </Row>
-        {/if}
-      </Group>
-
-      {#if graph && node}
-        <Group title="Grounding">
-          {#if node.grounding}
-            <div class="flex flex-col gap-2 px-3.5 py-3">
-              <p class={footnote}>
-                {#each node.grounding.headingPath as h, i (i)}{#if i}<span class="mx-1">›</span>{/if}{h}{/each}
-                {#if node.grounding.headingPath.length}<span class="mx-1">·</span>{/if}<span class="tabular-nums">lines {node.grounding.lines[0]}-{node.grounding.lines[1]}</span>
-              </p>
               <!-- Excerpt text is untrusted documentation; Svelte renders it as text. -->
-              <blockquote class="rounded-md bg-code px-3 py-2 font-mono text-[12px] leading-[18px] break-words whitespace-pre-wrap text-label">
-                {node.grounding.excerpt.replace(/^#+\s*/, "")}
-              </blockquote>
-            </div>
+              <blockquote class="mt-3 max-h-40 overflow-y-auto rounded-md bg-code px-2.5 py-2 font-mono text-[12px] leading-[18px] break-words whitespace-pre-wrap">{node.grounding.excerpt.replace(/^#+\s*/, "")}</blockquote>
+            {/if}
+          </div>
+          {#if links.length}
+            <ul class="mt-2 flex flex-col">
+              {#each showAllLinks ? links : links.slice(0, MAX_LINKS) as l (`${l.other}:${l.outgoing}`)}
+                {@const other = graph.nodes[l.other]}
+                <li>
+                  <button type="button" class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-muted" onclick={() => select(l.other)} title={l.relation}>
+                    {@render shape(other?.type ?? "document", other?.grounding === null, 8)}
+                    <span class="flex-1 truncate">{other?.label}</span>
+                    <span class="text-[12px] text-muted-foreground">{l.outgoing ? "Outgoing" : "Incoming"}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+            {#if links.length > MAX_LINKS && !showAllLinks}
+              <button type="button" class={cn(buttonVariants({ variant: "link" }), "mt-1 px-2 text-[12px]")} onclick={() => (showAllLinks = true)}>{links.length - MAX_LINKS} more {links.length - MAX_LINKS === 1 ? "link" : "links"}</button>
+            {/if}
           {:else}
-            <Row>
-              <p class="text-[13px] text-label2">No passage matched this label. Graph search can still reach it through its neighbours, but it adds no citation of its own.</p>
-            </Row>
+            <p class="mt-2 px-2 text-[13px] text-muted-foreground">No links.</p>
           {/if}
-        </Group>
-
-        <Group title={`Connections · ${plural(links.length, "link", "links")}`}>
-          {#if !links.length}
-            <Row><p class="text-[13px] text-label2">This node has no links.</p></Row>
-          {/if}
-          {#each showAllLinks ? links : links.slice(0, MAX_LINKS) as l (l.other)}
-            <button type="button" class="block w-full text-left transition-colors hover:bg-fill/60 [&+&]:border-t [&+&]:border-sep/60" onclick={() => select(l.other)}>
-              <span class="flex min-h-9 items-center gap-2 px-3.5 py-1.5 text-[13px]">
-                <span class="w-3 shrink-0 text-label2" aria-label={l.outgoing ? "Outgoing" : "Incoming"}>{l.outgoing ? "→" : "←"}</span>
-                {@render shape(graph.nodes[l.other]?.type ?? "document")}
-                <span class="min-w-0 flex-1 truncate text-label">{graph.nodes[l.other]?.label}</span>
-                <span class="shrink-0 text-[11px] text-label2">{l.relation}</span>
-              </span>
-            </button>
-          {/each}
-          {#if links.length > MAX_LINKS && !showAllLinks}
-            <div class="border-t border-sep/60 px-3.5 py-2">
-              <button type="button" class={button({ intent: "link", size: "xs" })} onclick={() => (showAllLinks = true)}>Show {links.length - MAX_LINKS} More</button>
-            </div>
-          {/if}
-        </Group>
-      {/if}
+        {:else}
+          <p class="text-[13px] text-muted-foreground">{graph?.nodes.length ? "No node selected. Click a node or use Find nodes." : "No node selected."}</p>
+        {/if}
+      </section>
 
       {#if graph?.groups.length}
-        <Group title="Largest groups">
-          {#each graph.groups.slice(0, 6) as g (g.label)}
-            <button type="button" class="block w-full text-left transition-colors hover:bg-fill/60 [&+&]:border-t [&+&]:border-sep/60" title="Highlight this group" onclick={() => showGroup(g.label)}>
-              <span class="flex min-h-9 items-center gap-3 px-3.5 py-1.5 text-[13px]">
-                <span class="min-w-0 flex-1 truncate text-label">{g.label}</span>
-                <span class="shrink-0 font-mono text-label2 tabular-nums">{g.size}</span>
-              </span>
-            </button>
-          {/each}
-        </Group>
+        <section class="border-t border-border pt-4">
+          <SectionTitle title="Largest groups">{#snippet extra()}<span class="font-mono text-[12px] font-normal text-muted-foreground">{nf(graph!.groups.length)}</span>{/snippet}</SectionTitle>
+          <ul class="flex flex-col">
+            {#each graph.groups.slice(0, 5) as g (g.label)}
+              <li>
+                <button type="button" class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted" aria-label={`Highlight this group: ${g.label}`} onclick={() => showGroup(g.label)}>
+                  <span class="flex-1 truncate" title={g.label}>{g.label}</span><span class="font-mono text-[12px] text-muted-foreground">{g.size}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </section>
       {/if}
 
       {#if missing.length}
-        <Group title="Not in the graph">
-          <Row>
-            <div class="min-w-0 flex-1">
-              <StatusChip tone="warn" label={`${missing.length} ${missing.length === 1 ? "page has" : "pages have"} no nodes`} />
-              <p class={cn(footnote, "mt-0.5")}>Graphify left them out. The next prepare retries them from the Graphify cache.</p>
-            </div>
-          </Row>
-          {#each missing.slice(0, MAX_MISSING) as p (p)}
-            <Row><span class="min-w-0 truncate font-mono text-[12px] text-label" title={p}>{p}</span></Row>
-          {/each}
+        <section class="border-t border-border pt-4">
+          <SectionTitle title="Not in the graph">{#snippet extra()}<span class="font-mono text-[12px] font-normal text-muted-foreground">{missing.length}</span>{/snippet}</SectionTitle>
+          <p class="mb-2 text-[13px] text-muted-foreground">Every page of {graph?.source} listed here has no graph node. The next update retries these pages from Graphify’s cache.</p>
+          <ul class="flex flex-col gap-0.5">
+            {#each showAllMissing ? missing : missing.slice(0, MAX_MISSING) as p (p)}<li class="truncate font-mono text-[12px]" title={p}>{p}</li>{/each}
+          </ul>
           {#if missing.length > MAX_MISSING}
-            <Row><span class="text-[13px] text-label2">and {missing.length - MAX_MISSING} more</span></Row>
+            <button type="button" class={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-2")} onclick={() => (showAllMissing = !showAllMissing)}>{showAllMissing ? "Show Fewer" : `Show All ${missing.length}`}</button>
           {/if}
-        </Group>
+        </section>
       {/if}
 
       {#if graph?.generation}
-        <Group title="Generation">
-          <Row label="Number"><span class="font-mono text-label2 tabular-nums">{graph.generation}</span></Row>
-          {#if graph.stats.ignoredDocuments}
-            <Row label="Ignored pages" sub="Left out by the source's ignore patterns"><span class="font-mono text-label2 tabular-nums">{graph.stats.ignoredDocuments}</span></Row>
-          {/if}
-          {#if graph.stats.model}<Row label="Model"><span class="min-w-0 truncate font-mono text-[12px] text-label2" title={graph.stats.model}>{graph.stats.model}</span></Row>{/if}
-          {#if graph.stats.graphMs !== null}<Row label="Build time"><span class="text-label2 tabular-nums">{duration(graph.stats.graphMs)}</span></Row>{/if}
-          {#if graph.stats.costEstimate}<Row label="Cost"><span class="font-mono text-label2">{graph.stats.costEstimate}</span></Row>{/if}
-        </Group>
+        <section class="border-t border-border pt-4">
+          <SectionTitle title="Generation" />
+          <dl class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1.5 text-[13px]">
+            <dt class="text-muted-foreground">Number</dt><dd class="text-right font-mono">#{graph.generation}</dd>
+            {#if graph.stats.ignoredDocuments}<dt class="text-muted-foreground">Ignored pages</dt><dd class="text-right font-mono">{graph.stats.ignoredDocuments}</dd>{/if}
+            {#if graph.stats.model}<dt class="text-muted-foreground">Model</dt><dd class="truncate text-right font-mono text-[12px]" title={graph.stats.model}>{graph.stats.model}</dd>{/if}
+            {#if graph.stats.graphMs !== null}<dt class="text-muted-foreground">Build time</dt><dd class="text-right">{duration(graph.stats.graphMs)}</dd>{/if}
+            {#if graph.stats.costEstimate}<dt class="text-muted-foreground">Cost</dt><dd class="text-right font-mono">{graph.stats.costEstimate}</dd>{/if}
+          </dl>
+        </section>
       {/if}
 
       {#if drawn}
-        <Group title="Moving around" hint="Keys work while the graph has focus: click it or tab to it.">
-          <Row label="Orbit"><span class="text-right text-label2">Drag, arrow keys</span></Row>
-          <Row label="Pan"><span class="text-right text-label2">Shift-drag, right-drag, Shift-scroll</span></Row>
-          <Row label="Zoom"><span class="text-right text-label2">Scroll, pinch, + and -</span></Row>
-          <Row label="Fly"><span class="text-right text-label2">W A S D, Q and E for down and up</span></Row>
-          <Row label="Go to a node"><span class="text-right text-label2">Double-click it</span></Row>
-          <Row label="Fit, reset, search"><span class="text-right text-label2">F, 0, /</span></Row>
-        </Group>
+        <section class="border-t border-border pt-4">
+          <SectionTitle title="Moving around" />
+          <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px]">
+            <dt class="text-muted-foreground">Orbit</dt><dd class="text-right">Drag, arrow keys</dd>
+            <dt class="text-muted-foreground">Pan</dt><dd class="text-right">Shift-drag, right-drag</dd>
+            <dt class="text-muted-foreground">Zoom</dt><dd class="text-right">Scroll, pinch, + and -</dd>
+            <dt class="text-muted-foreground">Fly</dt><dd class="text-right">W A S D, Q and E</dd>
+            <dt class="text-muted-foreground">Go to node</dt><dd class="text-right">Double-click it</dd>
+            <dt class="text-muted-foreground">Fit, reset, find</dt><dd class="text-right">F, 0, /</dd>
+          </dl>
+          <p class="mt-1.5 text-[12px] leading-4 text-muted-foreground">Keys work while the graph has focus.</p>
+        </section>
       {/if}
-    </aside>
+    </Inspector>
   </div>
 </div>

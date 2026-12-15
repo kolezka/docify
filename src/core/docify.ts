@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } 
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { openDb, openQueryDb, nowIso, SCHEMA_VERSION } from "./db.ts";
-import { loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
+import { configFilePath, loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
 import { normalize } from "./normalize.ts";
@@ -182,6 +182,14 @@ export interface PrepareOptions {
   resume?: boolean;
   // Delete the saved crawl of a URL source and crawl from the start.
   restart?: boolean;
+  // sourceRegistration() of the row the caller decided to prepare. Checked when the lease is
+  // taken, so a source removed and registered again meanwhile is refused. Unset: no check.
+  registration?: string;
+}
+
+// Identifies one registration of a source id: removed and added again is another source.
+export function sourceRegistration(row: SourceRow): string {
+  return JSON.stringify([row.created_at, row.kind, row.locator]);
 }
 
 export interface SavedCrawlInfo { held: boolean; pages: number; startedAt: string }
@@ -344,7 +352,12 @@ export class Docify {
     this.overrides = config;
     this.current = { ...base, ...config };
     this.database = access === "query" ? openQueryDb(this.current.home) : openDb(this.current.home);
-    this.logs = new LogStore(() => this.config);
+    // Redact with the names this process started with and the ones config.json holds now: one
+    // save can turn agent logging on and name a new credential variable together.
+    this.logs = new LogStore(() => this.config, () => {
+      const live = this.liveConfig();
+      return live ? [this.config, live] : [this.config];
+    });
   }
 
   get db(): Database {
@@ -353,6 +366,33 @@ export class Docify {
 
   get config(): DocifyConfig {
     return this.current;
+  }
+
+  // config.json as it is now: `docify mcp` runs for hours next to a `docify serve` where an
+  // administrator may change it. Re-read only when the file changes; null when it cannot be read.
+  private liveFile?: { stamp: string; config: DocifyConfig | null };
+  private liveConfig(): DocifyConfig | null {
+    let stamp = "missing";
+    try {
+      const st = statSync(configFilePath(this.current.home), { bigint: true });
+      stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+    } catch {}
+    if (this.liveFile?.stamp !== stamp) {
+      let config: DocifyConfig | null = null;
+      try {
+        config = loadConfig(this.current.home);
+      } catch (err) {
+        console.error(`docify: agent request logging is off: ${err instanceof Error ? err.message : err}`);
+      }
+      this.liveFile = { stamp, config };
+    }
+    return this.liveFile.config;
+  }
+
+  // logAgentRequests as config.json says now; unreadable is off.
+  logAgentRequestsNow(): boolean {
+    if ("logAgentRequests" in this.overrides) return this.overrides.logAgentRequests === true;
+    return this.liveConfig()?.logAgentRequests === true;
   }
 
   close() {
@@ -587,6 +627,29 @@ export class Docify {
     }).immediate();
   }
 
+  // Renames a group on every member in one transaction. A source already in the target keeps one copy.
+  renameGroup(from: string, to: string): { name: string; sources: string[] } {
+    const [name] = validateGroups([from]);
+    const [next] = validateGroups([to]);
+    return this.db.transaction(() => {
+      const members = this.listSourceRows().filter((s) => sourceLabels(s).groups.includes(name!));
+      if (!members.length) throw new DocifyError("group_unknown", `no source is in group ${name}`);
+      for (const s of members) this.updateSourceLabels(s.id, { groups: sourceLabels(s).groups.map((g) => (g === name ? next! : g)) });
+      return { name: next!, sources: members.map((s) => s.id) };
+    }).immediate();
+  }
+
+  // Drops the label from every member in one transaction; never removes a source.
+  removeGroup(group: string): { name: string; sources: string[] } {
+    const [name] = validateGroups([group]);
+    return this.db.transaction(() => {
+      const members = this.listSourceRows().filter((s) => sourceLabels(s).groups.includes(name!));
+      if (!members.length) throw new DocifyError("group_unknown", `no source is in group ${name}`);
+      for (const s of members) this.updateSourceLabels(s.id, { groups: sourceLabels(s).groups.filter((g) => g !== name) });
+      return { name: name!, sources: members.map((s) => s.id) };
+    }).immediate();
+  }
+
   // Every group with its member ids, sorted by name.
   listGroups(): { name: string; sources: string[] }[] {
     const groups = new Map<string, string[]>();
@@ -662,10 +725,13 @@ export class Docify {
 
   // ---- preparation ---------------------------------------------------------
 
-  private acquireLock(sourceId: string) {
+  private acquireLock(sourceId: string, registration?: string) {
     const ok = this.db
       .transaction(() => {
         const s = this.requireSource(sourceId);
+        if (registration !== undefined && sourceRegistration(s) !== registration) {
+          throw new DocifyError("registration_changed", `${sourceId} was removed and registered again`);
+        }
         if (s.lock_pid && leaseAlive(s.lock_pid, s.lock_at)) return false;
         this.db.run("UPDATE sources SET lock_pid = ?, lock_at = ? WHERE id = ?", [process.pid, nowIso(), sourceId]);
         return true;
@@ -868,7 +934,7 @@ export class Docify {
 
   async prepare(sourceId: string, opts: PrepareOptions = {}): Promise<PrepareResult> {
     this.recoverInterrupted();
-    this.acquireLock(sourceId);
+    this.acquireLock(sourceId, opts.registration);
     const source = this.requireSource(sourceId);
     let saved: SavedCrawlSummary | null;
     try {

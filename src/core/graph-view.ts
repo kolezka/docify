@@ -10,6 +10,9 @@ export interface GraphViewNode {
   page: string | null;
   url: string | null;
   degree: number;
+  // Distinct nodes this one links to and is linked from, by the stored edge direction.
+  out: number;
+  in: number;
   // Hyperedge group index into `groups`, or -1.
   group: number;
   grounding: null | {
@@ -89,6 +92,8 @@ export function graphView(docify: Docify, sourceId: string): GraphView {
       )
       .all(gen.id);
     const degree = new Array<number>(rows.length).fill(0);
+    const outs = rows.map(() => new Set<number>());
+    const ins = rows.map(() => new Set<number>());
     const pairs = new Map<string, { source: number; target: number; relation: string }>();
     // Hyperedges were stored as hub -> member edges named "group:<label>".
     const groupMembers = new Map<string, Set<number>>();
@@ -103,6 +108,8 @@ export function graphView(docify: Docify, sourceId: string): GraphView {
         groupMembers.set(label, members);
         continue;
       }
+      outs[s]!.add(t);
+      ins[t]!.add(s);
       const key = s < t ? `${s}:${t}` : `${t}:${s}`;
       if (pairs.has(key)) continue;
       pairs.set(key, { source: s, target: t, relation: e.relation });
@@ -141,6 +148,8 @@ export function graphView(docify: Docify, sourceId: string): GraphView {
         page: r.path,
         url: r.url,
         degree: degree[i]!,
+        out: outs[i]!.size,
+        in: ins[i]!.size,
         group: groupOf[i]!,
         grounding: g
           ? {
