@@ -56,10 +56,22 @@ export function effectiveGroups(graph: LayoutGraph): Int32Array {
   return out;
 }
 
-export function layoutGraph(graph: LayoutGraph, { cohesion = true, inherit = true }: LayoutOptions = {}): Float32Array {
+// A layout run in steps, so the renderer can draw it while it settles.
+export interface ForceLayout {
+  readonly steps: number;
+  readonly done: boolean;
+  // Share of the steps already run, 0 to 1.
+  readonly progress: number;
+  // Runs up to `count` steps. Returns true once the layout has finished.
+  step(count?: number): boolean;
+  // Writes the current positions centred and scaled to RADIUS, so one camera distance fits every step.
+  // The working positions stay unscaled, so drawing midway does not change the result.
+  write(out: Float32Array): Float32Array;
+}
+
+export function createLayout(graph: LayoutGraph, { cohesion = true, inherit = true }: LayoutOptions = {}): ForceLayout {
   const n = graph.nodes.length;
   const pos = new Float32Array(n * 3);
-  if (!n) return pos;
   const slots = new Map<number, number>();
   for (const node of graph.nodes) if (node.group >= 0 && !slots.has(node.group)) slots.set(node.group, slots.size);
   const slotCount = Math.max(1, slots.size);
@@ -103,7 +115,8 @@ export function layoutGraph(graph: LayoutGraph, { cohesion = true, inherit = tru
   const members = new Float32Array(slotCount);
 
   const disp = new Float32Array(n * 3);
-  for (let iter = 0; iter < steps; iter++) {
+  let iter = 0;
+  const advance = () => {
     const step = 0.02 * (1 - iter / steps) + 0.0006;
     disp.fill(0);
     for (let i = 0; i < n; i++) {
@@ -181,14 +194,37 @@ export function layoutGraph(graph: LayoutGraph, { cohesion = true, inherit = tru
       pos[i * 3 + 1]! += disp[i * 3 + 1]! * k;
       pos[i * 3 + 2]! += disp[i * 3 + 2]! * k;
     }
-  }
-  // Centre and scale to a fixed radius, so one camera distance fits every graph.
-  const c = [0, 0, 0];
-  for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) c[a]! += pos[i * 3 + a]! / n;
-  let radius = 1e-3;
-  for (let i = 0; i < n; i++) radius = Math.max(radius, Math.hypot(pos[i * 3]! - c[0]!, pos[i * 3 + 1]! - c[1]!, pos[i * 3 + 2]! - c[2]!));
-  for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) pos[i * 3 + a] = ((pos[i * 3 + a]! - c[a]!) * RADIUS) / radius;
-  return pos;
+  };
+  const isDone = () => !n || iter >= steps;
+  return {
+    steps,
+    get done() {
+      return isDone();
+    },
+    get progress() {
+      return isDone() ? 1 : iter / steps;
+    },
+    step(count = 1) {
+      for (let k = 0; k < count && !isDone(); k++, iter++) advance();
+      return isDone();
+    },
+    write(out) {
+      if (!n) return out;
+      const c = [0, 0, 0];
+      for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) c[a]! += pos[i * 3 + a]! / n;
+      let radius = 1e-3;
+      for (let i = 0; i < n; i++) radius = Math.max(radius, Math.hypot(pos[i * 3]! - c[0]!, pos[i * 3 + 1]! - c[1]!, pos[i * 3 + 2]! - c[2]!));
+      for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) out[i * 3 + a] = ((pos[i * 3 + a]! - c[a]!) * RADIUS) / radius;
+      return out;
+    },
+  };
+}
+
+// The finished layout in one call.
+export function layoutGraph(graph: LayoutGraph, options: LayoutOptions = {}): Float32Array {
+  const layout = createLayout(graph, options);
+  layout.step(layout.steps);
+  return layout.write(new Float32Array(graph.nodes.length * 3));
 }
 
 // Mean distance between members of one group over the mean distance between any two nodes.

@@ -1,6 +1,6 @@
 // WebGL2 graph renderer: shaped points and lines in 3D, with a camera that orbits, pans, zooms and flies.
 // It draws on demand. A frame loop runs only while something moves (a camera flight, an orbit flick, a fade,
-// a held key, auto-rotate) and stops again, so an idle graph costs nothing.
+// a held key, auto-rotate, the layout settling) and stops again, so an idle graph costs nothing.
 // Motion is short and any input cancels it; with "reduce motion" set, the camera jumps and nothing fades.
 // No library: the page's CSP allows only bundled scripts, and the graphs are a few hundred nodes.
 // The layout, hop and label logic lives in pure modules (graph-layout.ts, graph-hops.ts, graph-labels.ts).
@@ -25,7 +25,7 @@ import {
   type Spin,
 } from "./graph-camera.ts";
 import { drawOrder, fogAmount, fogRange, FOG_EDGE, FOG_NODE, neighbourLists, nodeSize, reachCounts, styleTargets } from "./graph-hops.ts";
-import { layoutGraph } from "./graph-layout.ts";
+import { createLayout, type ForceLayout } from "./graph-layout.ts";
 
 export { layoutGraph } from "./graph-layout.ts";
 
@@ -209,6 +209,10 @@ const mix3 = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1]
 const FLY_MS = 480;
 const ZOOM_MS = 180;
 const INTRO_MS = 800;
+// The layout settles on screen over about this many frames; a large graph takes longer, since each frame
+// spends at most LAYOUT_BUDGET_MS on it so the page stays responsive.
+const LAYOUT_FRAMES = 90;
+const LAYOUT_BUDGET_MS = 10;
 const RING_MS = 260;
 // Time constant of highlight fades.
 const FADE_MS = 70;
@@ -269,6 +273,9 @@ export class GraphRenderer {
   private uniforms = new Map<string, WebGLUniformLocation | null>();
   private edgeCount: number;
   private edgeSplit = 0;
+  private layout: ForceLayout | null;
+  private edgePos: Float32Array;
+  private posBuffers: { point: WebGLBuffer; edge: WebGLBuffer };
   private scale = 1;
   private dpr = 1;
   private cleanup: (() => void)[] = [];
@@ -285,7 +292,11 @@ export class GraphRenderer {
     this.theme = options.theme;
     this.palette = readPalette();
     this.motion = matchMedia("(prefers-reduced-motion: reduce)");
-    this.positions = layoutGraph(graph);
+    // The layout runs a few steps per frame and is drawn as it settles; with reduced motion it finishes here.
+    const layout = createLayout(graph);
+    if (this.still) layout.step(layout.steps);
+    this.layout = layout.done ? null : layout;
+    this.positions = layout.write(new Float32Array(this.n * 3));
     this.screen = new Float32Array(this.n * 4);
     this.fog = new Float32Array(this.n);
     this.sizes = new Float32Array(graph.nodes.map((node) => nodeSize(node.degree)));
@@ -319,21 +330,19 @@ export class GraphRenderer {
 
     const point = gl.createVertexArray()!;
     gl.bindVertexArray(point);
-    buffer(this.positions, gl.STATIC_DRAW);
+    const posUsage = this.layout ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW;
+    const pointPos = buffer(this.positions, posUsage);
     attribute(this.programs.point, "aPos", 3);
     const style = buffer(new Float32Array(this.n * NF), gl.DYNAMIC_DRAW);
     const fields: [string, number, number][] = [["aSize", 1, 0], ["aFill", 3, 1], ["aStroke", 3, 4], ["aAlpha", 1, 7], ["aHollow", 1, 8], ["aShape", 1, 9], ["aMark", 1, 10], ["aDim", 1, 11]];
     for (const [name, size, offset] of fields) attribute(this.programs.point, name, size, NF * 4, offset * 4);
     const order = buffer(new Uint32Array(this.n), gl.DYNAMIC_DRAW, gl.ELEMENT_ARRAY_BUFFER);
 
-    const edgePos = new Float32Array(this.edgeCount * 6);
-    graph.edges.forEach((e, i) => {
-      edgePos.set(this.positions.subarray(e.source * 3, e.source * 3 + 3), i * 6);
-      edgePos.set(this.positions.subarray(e.target * 3, e.target * 3 + 3), i * 6 + 3);
-    });
+    this.edgePos = new Float32Array(this.edgeCount * 6);
+    this.fillEdgePositions();
     const line = gl.createVertexArray()!;
     gl.bindVertexArray(line);
-    buffer(edgePos, gl.STATIC_DRAW);
+    const edgePos = buffer(this.edgePos, posUsage);
     attribute(this.programs.line, "aPos", 3);
     const edgeColor = buffer(new Float32Array(this.edgeCount * 8), gl.DYNAMIC_DRAW);
     attribute(this.programs.line, "aColor", 4);
@@ -343,6 +352,7 @@ export class GraphRenderer {
 
     this.vaos = { point, line, ring };
     this.buffers = { style, order, edgeColor, edgeOrder };
+    this.posBuffers = { point: pointPos, edge: edgePos };
     this.restyle();
     // The first frame shows the settled style; only later changes fade.
     this.alphaNow.set(this.alphaTo);
@@ -578,12 +588,41 @@ export class GraphRenderer {
     return moving;
   }
 
+  // Advances the layout by this frame's share of steps, within the time budget, and uploads the new positions.
+  private stepLayout(layout: ForceLayout) {
+    const start = performance.now();
+    const share = Math.ceil(layout.steps / LAYOUT_FRAMES);
+    for (let k = 0; k < share && !layout.done; k++) {
+      layout.step();
+      if (performance.now() - start > LAYOUT_BUDGET_MS) break;
+    }
+    if (layout.done) this.layout = null;
+    layout.write(this.positions);
+    this.fillEdgePositions();
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuffers.point);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.positions);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuffers.edge);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.edgePos);
+  }
+
+  private fillEdgePositions() {
+    this.graph.edges.forEach((e, i) => {
+      this.edgePos.set(this.positions.subarray(e.source * 3, e.source * 3 + 3), i * 6);
+      this.edgePos.set(this.positions.subarray(e.target * 3, e.target * 3 + 3), i * 6 + 3);
+    });
+  }
+
   // One frame: advance whatever is moving, draw, and ask for another frame only if something still moves.
   private tick(now: number) {
     // After an idle stretch the gap is not a frame time; long frames are capped so nothing jumps.
     const dt = this.lastTime ? Math.min(now - this.lastTime, 50) : 16;
     let moving = false;
 
+    if (this.layout) {
+      this.stepLayout(this.layout);
+      moving = true;
+    }
     if (this.flight) {
       if (!this.flight.start) this.flight.start = now;
       const t = (now - this.flight.start) / this.flight.ms;

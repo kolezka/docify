@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { effectiveGroups, groupSpread, layoutGraph, type LayoutGraph } from "../src/web/lib/graph-layout.ts";
+import { createLayout, effectiveGroups, groupSpread, layoutGraph, type LayoutGraph } from "../src/web/lib/graph-layout.ts";
 
 // Four groups of 12 linked in a ring, a few links across groups, and ungrouped nodes hanging off group members.
 function groupedGraph(): LayoutGraph {
@@ -99,4 +99,46 @@ test("empty, single-node and groupless graphs lay out without NaN", () => {
   const plain = layoutGraph({ nodes: Array.from({ length: 6 }, () => ({ group: -1, degree: 1 })), edges: [{ source: 0, target: 1 }] });
   expect(Array.from(plain).every(Number.isFinite)).toBe(true);
   expect(Number.isNaN(groupSpread(plain, [-1, -1, -1, -1, -1, -1]))).toBe(true);
+});
+
+test("creating a layout runs no steps, so the renderer can draw before it settles", () => {
+  const layout = createLayout(groupedGraph());
+  expect(layout.done).toBe(false);
+  expect(layout.progress).toBe(0);
+  layout.step(3);
+  expect(layout.progress).toBeCloseTo(3 / layout.steps);
+});
+
+test("stepping in frames and writing midway ends where the one-call layout ends", () => {
+  const graph = groupedGraph();
+  const whole = layoutGraph(graph);
+  const layout = createLayout(graph);
+  const shown = new Float32Array(graph.nodes.length * 3);
+  let frames = 0;
+  while (!layout.step(Math.ceil(layout.steps / 90))) {
+    layout.write(shown);
+    frames++;
+  }
+  expect(frames).toBeGreaterThan(1);
+  expect(Array.from(layout.write(shown))).toEqual(Array.from(whole));
+});
+
+test("every step is drawn at the fixed radius the default camera fits", () => {
+  const graph = groupedGraph();
+  const n = graph.nodes.length;
+  const layout = createLayout(graph);
+  const out = new Float32Array(n * 3);
+  for (const count of [0, 1, 20]) {
+    layout.step(count);
+    layout.write(out);
+    const c = [0, 0, 0];
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) c[k]! += out[i * 3 + k]! / n;
+    let radius = 0;
+    for (let i = 0; i < n; i++) radius = Math.max(radius, Math.hypot(out[i * 3]! - c[0]!, out[i * 3 + 1]! - c[1]!, out[i * 3 + 2]! - c[2]!));
+    expect(radius).toBeCloseTo(1.25, 4);
+  }
+});
+
+test("an empty graph is done at once", () => {
+  expect(createLayout({ nodes: [], edges: [] }).done).toBe(true);
 });
