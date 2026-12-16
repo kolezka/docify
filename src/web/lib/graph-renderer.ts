@@ -2,7 +2,8 @@
 // It draws on demand. A frame loop runs only while something moves (a camera flight, a fade, a held key,
 // auto-rotate) and stops again, so an idle graph costs nothing.
 // Motion is short and any input cancels it; with "reduce motion" set, the camera jumps and nothing fades.
-// No library: the page's CSP allows only bundled scripts, and the graphs are a few hundred nodes.
+// No library: the page's CSP allows only bundled scripts. Graphs run from a few hundred to tens of thousands of nodes;
+// sizes, edge alpha and depth fog follow the density (densityStyle), and points draw back to front.
 
 import {
   boundingSphere,
@@ -18,6 +19,7 @@ import {
   zoomAt,
   type Camera,
 } from "./graph-camera.ts";
+import { densityStyle, layoutGraph, type DensityStyle } from "./graph-layout.ts";
 
 export interface RenderNode {
   type: string; // document | concept | code
@@ -75,114 +77,22 @@ function readPalette(): Palette {
   };
 }
 
-// Force layout in 3D. Hyperedge groups get their own anchor on a sphere so they read as islands.
-// Pairwise repulsion is O(n^2) per step, so larger graphs get fewer steps.
-export function layoutGraph(graph: RenderGraph): Float32Array {
-  const n = graph.nodes.length;
-  const pos = new Float32Array(n * 3);
-  if (!n) return pos;
-  const slots = new Map<number, number>();
-  for (const node of graph.nodes) if (node.group >= 0 && !slots.has(node.group)) slots.set(node.group, slots.size);
-  const slotCount = Math.max(1, slots.size);
-  let seed = 7;
-  const rand = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  const centres = new Float32Array(slotCount * 3);
-  for (let k = 0; k < slotCount; k++) {
-    const y = 1 - (2 * (k + 0.5)) / slotCount;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    centres[k * 3] = Math.cos(k * golden) * r * 1.25;
-    centres[k * 3 + 1] = y * 0.8;
-    centres[k * 3 + 2] = Math.sin(k * golden) * r * 1.25;
-  }
-  graph.nodes.forEach((node, i) => {
-    const slot = slots.get(node.group);
-    const c = slot === undefined ? [0, 0, 0] : [centres[slot * 3]!, centres[slot * 3 + 1]!, centres[slot * 3 + 2]!];
-    const spread = slot === undefined ? 1.6 : 0.3;
-    pos[i * 3] = c[0]! + (rand() - 0.5) * spread;
-    pos[i * 3 + 1] = c[1]! + (rand() - 0.5) * spread;
-    pos[i * 3 + 2] = c[2]! + (rand() - 0.5) * spread;
-  });
-  const degree = graph.nodes.map((node) => node.degree);
-  const steps = n > 2000 ? 60 : n > 1000 ? 150 : n > 600 ? 260 : 420;
-  const disp = new Float32Array(n * 3);
-  for (let iter = 0; iter < steps; iter++) {
-    const step = 0.02 * (1 - iter / steps) + 0.0006;
-    disp.fill(0);
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        let dx = pos[i * 3]! - pos[j * 3]!;
-        let dy = pos[i * 3 + 1]! - pos[j * 3 + 1]!;
-        let dz = pos[i * 3 + 2]! - pos[j * 3 + 2]!;
-        let d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < 1e-4) {
-          dx = (rand() - 0.5) * 0.01;
-          dy = (rand() - 0.5) * 0.01;
-          dz = (rand() - 0.5) * 0.01;
-          d2 = 1e-4;
-        }
-        const f = 0.0018 / (d2 * Math.sqrt(d2));
-        disp[i * 3]! += dx * f;
-        disp[i * 3 + 1]! += dy * f;
-        disp[i * 3 + 2]! += dz * f;
-        disp[j * 3]! -= dx * f;
-        disp[j * 3 + 1]! -= dy * f;
-        disp[j * 3 + 2]! -= dz * f;
-      }
-    }
-    for (const { source: s, target: t } of graph.edges) {
-      const dx = pos[t * 3]! - pos[s * 3]!;
-      const dy = pos[t * 3 + 1]! - pos[s * 3 + 1]!;
-      const dz = pos[t * 3 + 2]! - pos[s * 3 + 2]!;
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-4;
-      const rest = 0.1 + 0.014 * Math.min(degree[s]!, degree[t]!);
-      const f = ((d - rest) / d) * 0.07;
-      disp[s * 3]! += dx * f;
-      disp[s * 3 + 1]! += dy * f;
-      disp[s * 3 + 2]! += dz * f;
-      disp[t * 3]! -= dx * f;
-      disp[t * 3 + 1]! -= dy * f;
-      disp[t * 3 + 2]! -= dz * f;
-    }
-    for (let i = 0; i < n; i++) {
-      const slot = slots.get(graph.nodes[i]!.group);
-      const pull = slot === undefined ? 0.003 : 0.0065;
-      const cx = slot === undefined ? 0 : centres[slot * 3]!;
-      const cy = slot === undefined ? 0 : centres[slot * 3 + 1]!;
-      const cz = slot === undefined ? 0 : centres[slot * 3 + 2]!;
-      disp[i * 3]! += (cx - pos[i * 3]!) * pull;
-      disp[i * 3 + 1]! += (cy - pos[i * 3 + 1]!) * pull;
-      disp[i * 3 + 2]! += (cz - pos[i * 3 + 2]!) * pull;
-      const l = Math.hypot(disp[i * 3]!, disp[i * 3 + 1]!, disp[i * 3 + 2]!) || 1;
-      const k = Math.min(l, step) / l;
-      pos[i * 3]! += disp[i * 3]! * k;
-      pos[i * 3 + 1]! += disp[i * 3 + 1]! * k;
-      pos[i * 3 + 2]! += disp[i * 3 + 2]! * k;
-    }
-  }
-  // Centre and scale to a fixed radius, so one camera distance fits every graph.
-  const c = [0, 0, 0];
-  for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) c[a]! += pos[i * 3 + a]! / n;
-  let radius = 1e-3;
-  for (let i = 0; i < n; i++) radius = Math.max(radius, Math.hypot(pos[i * 3]! - c[0]!, pos[i * 3 + 1]! - c[1]!, pos[i * 3 + 2]! - c[2]!));
-  for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) pos[i * 3 + a] = ((pos[i * 3 + a]! - c[a]!) * 1.25) / radius;
-  return pos;
-}
-
 // The canvas is transparent so the panel behind it shows through; every shader writes premultiplied colour.
 // uFade is the entrance fade. aMark draws a ring around a node the search or a group highlights.
 const POINT_VS = `#version 300 es
 in vec3 aPos; in float aSize; in vec3 aColor; in float aAlpha; in float aShape; in float aMark;
-uniform mat4 uVP; uniform float uScale;
+uniform mat4 uVP; uniform float uScale; uniform float uMin; uniform vec2 uFog;
 out vec3 vColor; out float vAlpha; out float vMark; out float vGrow; flat out int vShape;
 void main() {
   vec4 clip = uVP * vec4(aPos, 1.0);
   gl_Position = clip;
   float marked = step(0.001, aMark);
-  float size = clamp(aSize * uScale / max(clip.w, 0.05), 4.0 + 3.0 * marked, 32.0);
+  float size = clamp(aSize * uScale / max(clip.w, 0.05), uMin + 3.0 * marked, 32.0);
   vGrow = 1.0 + 0.6 * marked;
   gl_PointSize = size * vGrow;
-  vColor = aColor; vAlpha = aAlpha; vMark = aMark; vShape = int(aShape + 0.5);
+  // Depth fog: uFog.x is the depth of the orbit target, uFog.y the fade per unit behind it. Marks stay clear.
+  float fog = clamp(1.0 - (clip.w - uFog.x) * uFog.y, 0.3, 1.0);
+  vColor = aColor; vAlpha = aAlpha * max(fog, marked); vMark = aMark; vShape = int(aShape + 0.5);
 }`;
 const POINT_FS = `#version 300 es
 precision highp float;
@@ -210,8 +120,12 @@ void main() {
   outColor = vec4(color, a) * uFade;
 }`;
 const LINE_VS = `#version 300 es
-in vec3 aPos; in float aAlpha; uniform mat4 uVP; out float vAlpha;
-void main() { gl_Position = uVP * vec4(aPos, 1.0); vAlpha = aAlpha; }`;
+in vec3 aPos; in float aAlpha; uniform mat4 uVP; uniform vec2 uFog; out float vAlpha;
+void main() {
+  vec4 clip = uVP * vec4(aPos, 1.0);
+  gl_Position = clip;
+  vAlpha = aAlpha * clamp(1.0 - (clip.w - uFog.x) * uFog.y, 0.3, 1.0);
+}`;
 const LINE_FS = `#version 300 es
 precision highp float;
 in float vAlpha; uniform vec3 uColor; uniform float uFade; out vec4 outColor;
@@ -289,9 +203,13 @@ export class GraphRenderer {
   private edgeNow: Float32Array;
   private edgeTo: Float32Array;
   private programs: { point: WebGLProgram; line: WebGLProgram; ring: WebGLProgram };
-  private buffers: { color: WebGLBuffer; alpha: WebGLBuffer; mark: WebGLBuffer; edgeAlpha: WebGLBuffer };
+  private buffers: { color: WebGLBuffer; alpha: WebGLBuffer; mark: WebGLBuffer; edgeAlpha: WebGLBuffer; order: WebGLBuffer };
   private vaos: { point: WebGLVertexArrayObject; line: WebGLVertexArrayObject; ring: WebGLVertexArrayObject };
   private edgeCount: number;
+  private density: DensityStyle;
+  // Point draw order, back to front, so near nodes cover far ones.
+  private order: Uint32Array;
+  private depth: Float32Array;
   private cleanup: (() => void)[] = [];
 
   constructor(
@@ -308,7 +226,10 @@ export class GraphRenderer {
     this.motion = matchMedia("(prefers-reduced-motion: reduce)");
     this.positions = layoutGraph(graph);
     this.screen = new Float32Array(this.n * 4);
-    this.sizes = new Float32Array(graph.nodes.map((node) => 1.4 + Math.sqrt(node.degree) * 0.55));
+    this.density = densityStyle(this.n, graph.edges.length);
+    this.sizes = new Float32Array(graph.nodes.map((node) => (1.4 + Math.sqrt(node.degree) * 0.55) * this.density.nodeScale));
+    this.order = Uint32Array.from({ length: this.n }, (_, i) => i);
+    this.depth = new Float32Array(this.n);
     this.neighbours = graph.nodes.map(() => []);
     for (const e of graph.edges) {
       this.neighbours[e.source]!.push(e.target);
@@ -345,6 +266,9 @@ export class GraphRenderer {
     const color = attribute(this.programs.point, "aColor", new Float32Array(this.n * 3), 3, gl.DYNAMIC_DRAW);
     const alpha = attribute(this.programs.point, "aAlpha", new Float32Array(this.n), 1, gl.DYNAMIC_DRAW);
     const mark = attribute(this.programs.point, "aMark", new Float32Array(this.n), 1, gl.DYNAMIC_DRAW);
+    const order = gl.createBuffer()!;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, order);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.order, gl.DYNAMIC_DRAW);
 
     const edgePos = new Float32Array(this.edgeCount * 6);
     graph.edges.forEach((e, i) => {
@@ -359,7 +283,7 @@ export class GraphRenderer {
     gl.bindVertexArray(null);
 
     this.vaos = { point, line, ring };
-    this.buffers = { color, alpha, mark, edgeAlpha };
+    this.buffers = { color, alpha, mark, edgeAlpha, order };
     this.restyle();
     // The first frame shows the settled style; only later changes fade.
     this.alphaNow.set(this.alphaTo);
@@ -493,7 +417,7 @@ export class GraphRenderer {
       this.dimTo[i] = dimmed && !marked ? 0.72 : 1;
       this.markTo[i] = marked ? (dimmed ? 0.55 : 1) : 0;
     });
-    const idle = dark ? 0.24 : 0.26;
+    const idle = (dark ? 0.24 : 0.26) * this.density.edgeScale;
     this.graph.edges.forEach((e, i) => {
       let a = idle;
       if (this.hidden[e.source] || this.hidden[e.target]) a = 0;
@@ -644,7 +568,10 @@ export class GraphRenderer {
       this.screen[i * 4 + 1] = visible ? (0.5 - (cy / cw) * 0.5) * rect.height : -1e4;
       this.screen[i * 4 + 2] = cw;
       this.screen[i * 4 + 3] = visible ? 1 : 0;
+      this.depth[i] = cw;
     }
+    const depth = this.depth;
+    this.order.sort((a, b) => depth[b]! - depth[a]!);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -657,6 +584,9 @@ export class GraphRenderer {
     gl.uniformMatrix4fv(gl.getUniformLocation(line, "uVP"), false, vp);
     gl.uniform3fv(gl.getUniformLocation(line, "uColor"), this.palette.edge);
     gl.uniform1f(gl.getUniformLocation(line, "uFade"), fade);
+    // The fade spans the layout's diameter (2.5) behind the orbit target.
+    const fog = [this.camera.dist, this.density.fog / 2.5];
+    gl.uniform2fv(gl.getUniformLocation(line, "uFog"), fog);
     gl.bindVertexArray(this.vaos.line);
     gl.drawArrays(gl.LINES, 0, this.edgeCount * 2);
 
@@ -665,8 +595,12 @@ export class GraphRenderer {
     gl.uniform1f(gl.getUniformLocation(point, "uScale"), scale);
     gl.uniform1f(gl.getUniformLocation(point, "uFade"), fade);
     gl.uniform3fv(gl.getUniformLocation(point, "uMark"), this.palette.mark);
+    gl.uniform1f(gl.getUniformLocation(point, "uMin"), this.density.minPixels);
+    gl.uniform2fv(gl.getUniformLocation(point, "uFog"), fog);
     gl.bindVertexArray(this.vaos.point);
-    gl.drawArrays(gl.POINTS, 0, this.n);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buffers.order);
+    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, this.order);
+    gl.drawElements(gl.POINTS, this.n, gl.UNSIGNED_INT, 0);
 
     const mark = (index: number, style: number, factor: number, alpha: number) => {
       if (index < 0 || this.hidden[index]) return;
