@@ -1,5 +1,5 @@
 import type { Docify, GenerationRow, SourceRow } from "./docify.ts";
-import { Docify as DocifyClass, DocifyError, effectiveGeneration, graphResumeOf, isInterrupted, sourceLabels } from "./docify.ts";
+import { Docify as DocifyClass, DocifyError, effectiveGeneration, graphResumeOf, isInterrupted, resolveLocalLimits, sourceLabels, storedLocalLimits } from "./docify.ts";
 import { embedQuery, embeddingIdentity } from "./embed.ts";
 import { countTokens, TOKENIZER } from "./tokens.ts";
 import { extractSymbols, methodToken, squash } from "./symbols.ts";
@@ -1588,6 +1588,11 @@ export interface SourceInfo {
   graphIgnore: string[];
   // Local sources: code and config files are collected too.
   includeCode: boolean;
+  // Local sources: saved overrides (a missing key inherits) and the limits the next prepare uses; null for other kinds.
+  localLimits: { maxDocuments?: number; maxTotalMb?: number } | null;
+  effectiveLocalLimits: { maxDocuments: number; maxTotalMb: number } | null;
+  // Local sources whose saved override is malformed: why, with both limit fields null. Null otherwise.
+  localLimitsError: string | null;
   refreshCron: string | null;
   state: "ready" | "stale" | "preparing" | "failed" | "not_indexed";
   // A failed attempt whose index was kept, so prepare with graphOnly can retry just its graph.
@@ -1622,6 +1627,20 @@ function savedCrawlOf(docify: Docify, sourceId: string): SourceInfo["savedCrawl"
   }
 }
 
+// A malformed stored override is reported on its own row, with no limits rather than the global
+// ones, so one bad row neither hides the others nor reads as inherited. Prepare still refuses it.
+function localLimitsOf(docify: Docify, s: SourceRow): Pick<SourceInfo, "localLimits" | "effectiveLocalLimits" | "localLimitsError"> {
+  if (s.kind !== "local") return { localLimits: null, effectiveLocalLimits: null, localLimitsError: null };
+  let saved: ReturnType<typeof storedLocalLimits>;
+  try {
+    saved = storedLocalLimits(JSON.parse(s.options).localLimits);
+  } catch (err) {
+    if (err instanceof DocifyError && err.code === "invalid_input") return { localLimits: null, effectiveLocalLimits: null, localLimitsError: `saved localLimits are invalid: ${err.message}` };
+    throw err;
+  }
+  return { localLimits: saved as SourceInfo["localLimits"], effectiveLocalLimits: resolveLocalLimits(docify.config, saved), localLimitsError: null };
+}
+
 export function sources(docify: Docify): SourceInfo[] {
   return docify.listSourceRows().map((s) => {
     const latest = latestGeneration(docify, s);
@@ -1646,6 +1665,7 @@ export function sources(docify: Docify): SourceInfo[] {
       ignore: JSON.parse(s.options).ignore ?? [],
       graphIgnore: JSON.parse(s.options).graphIgnore ?? [],
       includeCode: JSON.parse(s.options).includeCode === true,
+      ...localLimitsOf(docify, s),
       refreshCron: JSON.parse(s.options).refreshCron ?? null,
       state,
       graphRetry: graphRetryOf(docify, s.id),
@@ -1715,6 +1735,7 @@ export function renderSources(list: SourceInfo[]): string {
       if (s.ignore.length) parts.push(`  ignored paths: ${s.ignore.join("  ")}`);
       if (s.graphIgnore.length) parts.push(`  left out of the graph: ${s.graphIgnore.join("  ")}`);
       if (s.includeCode) parts.push("  code and config files: included");
+      if (s.localLimitsError) parts.push(`  local limits: unreadable, ${s.localLimitsError}`);
       if (g) parts.push(`  active generation ${g.id}, ${g.stats.passages ?? "?"} passages, graph ${g.graphStatus}, downloaded ${g.downloadedAt}`);
       if (s.latest && s.latest.status !== "active") parts.push(`  latest: ${s.latest.status}${s.latest.phase ? ` (${s.latest.phase} ${s.latest.progress ?? ""})` : ""}${s.latest.error ? ` error: ${s.latest.error}` : ""}`);
       return parts.join("\n");

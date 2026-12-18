@@ -26,6 +26,7 @@
   import { sources } from "../lib/sources.svelte.ts";
   import { dequeueSource } from "../lib/source-actions.ts";
   import { progressLine, rowStatus, STATUS_LABEL, STATUS_TONE } from "../lib/source-row.ts";
+  import { draftOf, limitDraftErrors, limitFieldOf, limitPatchBody, limitText, LIMIT_KEYS, type LimitDraft, type LimitKey } from "../lib/local-limits.ts";
   import { button, buttonVariants, capsuleButton, capsuleOutline, cn, footnote, input, isPatternField, menuItem, menuSurface, nf, patternError, patternLines, popup, textArea, type ChipTone, type PatternField } from "../lib/ui.ts";
 
   type Crawl4aiSettings = NonNullable<SourceInfo["crawl4ai"]>;
@@ -81,6 +82,9 @@
   let editingLimits = $state(false);
   let maxPages = $state("");
   let maxDepth = $state("");
+  let editingLocalLimits = $state(false);
+  let localDraft = $state<LimitDraft>({ maxDocuments: "", maxTotalMb: "" });
+  let localServerError = $state<{ key: LimitKey; message: string } | null>(null);
   let editingIgnore = $state(false);
   let ignoreText = $state("");
   let graphIgnoreText = $state("");
@@ -108,6 +112,8 @@
       cronError = "";
       editingCrawl4ai = false;
       editingLimits = false;
+      editingLocalLimits = false;
+      localServerError = null;
       editingIgnore = false;
       ignoreError = null;
       editingLabels = false;
@@ -131,6 +137,8 @@
   const failure = $derived(s?.latest?.status === "failed" ? (s.latest.error ?? "failed") : null);
   const crawl4ai = $derived<Crawl4aiSettings>(s?.crawl4ai ?? {});
   const crawlLimits = $derived(s?.crawl ?? {});
+  const localErrors = $derived(editingLocalLimits ? limitDraftErrors(localDraft) : {});
+  const localError = (key: LimitKey) => localErrors[key] ?? (localServerError?.key === key ? localServerError.message : null);
   const crawl4aiChanged = $derived(Object.keys(crawl4ai).length);
   const stat = (key: string): number | null => (typeof g?.stats[key] === "number" ? (g.stats[key] as number) : null);
   const graphMissing = $derived(Array.isArray(g?.stats.graphMissing) ? (g.stats.graphMissing as string[]) : []);
@@ -292,6 +300,55 @@
     });
   }
 
+  // A malformed saved override cannot be edited key by key; resetting both keys is the repair.
+  async function resetLocalLimits() {
+    actionBusy = true;
+    error = "";
+    try {
+      await api(path, { method: "PATCH", body: { localLimits: null } });
+    } catch (err) {
+      error = errorText(err);
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  function editLocalLimits() {
+    localDraft = draftOf(s?.localLimits);
+    localServerError = null;
+    editingLocalLimits = true;
+  }
+
+  async function saveLocalLimits(event: SubmitEvent) {
+    event.preventDefault();
+    if (Object.keys(localErrors).length) return;
+    const body = limitPatchBody(s?.localLimits, localDraft);
+    if (!body) {
+      editingLocalLimits = false;
+      return;
+    }
+    actionBusy = true;
+    error = "";
+    localServerError = null;
+    let invalid: LimitKey | null = null;
+    try {
+      await api(path, { method: "PATCH", body: { localLimits: body } });
+      editingLocalLimits = false;
+    } catch (err) {
+      // A rejected value is shown at its field, and the form stays open with the text as typed.
+      invalid = err instanceof ApiError ? limitFieldOf(err.field) : null;
+      if (invalid) localServerError = { key: invalid, message: err instanceof ApiError ? err.message : errorText(err) };
+      else error = errorText(err);
+    } finally {
+      actionBusy = false;
+    }
+    if (invalid) {
+      await tick();
+      document.getElementById(invalid === "maxDocuments" ? "source-local-max-documents" : "source-local-max-total-mb")?.focus();
+    }
+    await sources.refresh();
+  }
+
   async function saveSchedule(event: SubmitEvent) {
     event.preventDefault();
     const id = nav.sourceId;
@@ -444,6 +501,35 @@
     if (menuOpen && menuRoot && !menuRoot.contains(event.target as Node)) menuOpen = false;
   }
 </script>
+
+{#snippet localLimitField(key: LimitKey, id: string, label: string, unit: string)}
+  {@const err = localError(key)}
+  {@const effective = s?.effectiveLocalLimits?.[key]}
+  {@const own = s?.localLimits?.[key]}
+  <Row {label} for={id}>
+    <div class="flex w-[220px] shrink-0 flex-col items-end">
+      <div class="flex w-full items-center justify-end gap-2">
+        <input
+          {id}
+          class={input({ mono: true, invalid: !!err })}
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="Global default"
+          aria-invalid={!!err}
+          aria-describedby="{id}-note"
+          bind:value={localDraft[key]}
+          oninput={() => localServerError?.key === key && (localServerError = null)}
+          disabled={busy || preparing}
+        />
+        {#if unit}<span class="text-[13px] text-muted-foreground">{unit}</span>{/if}
+      </div>
+      <span id="{id}-note" class={cn("mt-1 text-right text-[12px] leading-4", err ? "font-medium text-bad" : "text-muted-foreground")} role={err ? "alert" : undefined}
+        >{err ?? (typeof own !== "number" && typeof effective === "number" ? `Global default: ${limitText(key, effective)}` : "Blank uses the global setting")}</span
+      >
+    </div>
+  </Row>
+{/snippet}
 
 <svelte:window onclick={closeMenuOutside} onkeydown={(e) => e.key === "Escape" && (menuOpen = false)} />
 
@@ -886,6 +972,38 @@
                 {@render patterns("Leave out of the graph", s.graphIgnore)}
                 {#if s.kind === "local"}<Row label="Code and config files"><span class="text-[14px] text-muted-foreground">{s.includeCode ? "Included" : "Not included"}</span></Row>{/if}
                 <div class="flex justify-end border-t border-border px-4 py-2.5"><button type="button" class={button({ size: "xs" })} disabled={busy || preparing} onclick={editIgnore}>Edit patterns</button></div>
+              {/if}
+            </Group>
+          {/if}
+
+          {#if s.kind === "local" && session.admin}
+            <Group title="Collection limits" hint="Leave a field blank to use the global setting from Settings; 0 means no limit. Changes apply on the next update.">
+              {#if editingLocalLimits}
+                <form onsubmit={saveLocalLimits} novalidate>
+                  {@render localLimitField("maxDocuments", "source-local-max-documents", "Max documents", "")}
+                  {@render localLimitField("maxTotalMb", "source-local-max-total-mb", "Max total size", "MB")}
+                  <div class="flex justify-end gap-2 border-t border-border px-4 py-2.5">
+                    <button type="button" class={button({ size: "xs" })} disabled={busy} onclick={() => ((editingLocalLimits = false), (localServerError = null))}>Cancel</button>
+                    <button type="submit" class={button({ intent: "primary", size: "xs" })} disabled={busy || preparing || Object.keys(localErrors).length > 0}>Save</button>
+                  </div>
+                </form>
+              {:else if s.localLimitsError}
+                <!-- Never the global defaults here: the next update would not use them. -->
+                <div class="space-y-1 px-4 py-3">
+                  <p class="text-[14px] font-medium">Saved limits</p>
+                  <p class="text-[13px] text-muted-foreground">The next update will fail until they are reset</p>
+                  <p role="alert" class="text-[13px] text-bad [overflow-wrap:anywhere]">{s.localLimitsError}</p>
+                </div>
+                <div class="flex justify-end border-t border-border px-4 py-2.5"><button type="button" class={button({ size: "xs" })} disabled={busy || preparing} onclick={resetLocalLimits}>Reset to global settings</button></div>
+              {:else}
+                {#each LIMIT_KEYS as key (key)}
+                  {@const own = s?.localLimits?.[key]}
+                  {@const effective = s?.effectiveLocalLimits?.[key]}
+                  <Row label={key === "maxDocuments" ? "Max documents" : "Max total size"} sub={typeof own === "number" ? "Set for this folder" : "Global setting"}>
+                    <span class="font-mono text-[13px] text-muted-foreground">{typeof effective === "number" ? limitText(key, effective) : "Global default"}</span>
+                  </Row>
+                {/each}
+                <div class="flex justify-end border-t border-border px-4 py-2.5"><button type="button" class={button({ size: "xs" })} disabled={busy || preparing} onclick={editLocalLimits}>Edit limits</button></div>
               {/if}
             </Group>
           {/if}

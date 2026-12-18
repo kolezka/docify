@@ -13,6 +13,7 @@
   import { sources } from "../lib/sources.svelte.ts";
   import { tick } from "svelte";
   import { buttonVariants, cn, footnote, input, isPatternField, patternError, patternLines, textArea } from "../lib/ui.ts";
+  import { addLimitsBody, limitDraftErrors, limitFieldOf, limitText, type LimitDraft, type LimitKey } from "../lib/local-limits.ts";
 
   type Kind = "url" | "git" | "local";
   const CRAWLER_LABELS: Record<string, string> = { builtin: "Built-in", crawl4ai: "Crawl4AI", browserless: "Browserless" };
@@ -32,6 +33,12 @@
   let ignoreText = $state("");
   let graphIgnoreText = $state("");
   let includeCode = $state(false);
+  let limitsDraft = $state<LimitDraft>({ maxDocuments: "", maxTotalMb: "" });
+  let limitServerError = $state<{ key: LimitKey; message: string } | null>(null);
+  let globalLimits = $state<{ maxDocuments: number; maxTotalMb: number } | null>(null);
+  const limitErrors = $derived(kind === "local" ? limitDraftErrors(limitsDraft) : {});
+  const limitError = (key: LimitKey) => limitErrors[key] ?? (limitServerError?.key === key ? limitServerError.message : null);
+  const inheritText = (key: LimitKey) => (globalLimits ? `Global default: ${limitText(key, globalLimits[key])}` : "Blank uses the global setting");
   let titleText = $state("");
   let groupsDraft = $state<string[]>([]);
   let prepareAfter = $state(true);
@@ -46,10 +53,15 @@
     if (!nav.addingSource) return;
     error = "";
     fieldError = null;
+    limitServerError = null;
     api<ConfigDescription>("/api/config")
-      .then((c) => (globalCrawler = c.values.crawlProvider))
-      // Only labels the Default option; without it the option reads just "Default".
-      .catch(() => (globalCrawler = null));
+      .then((c) => {
+        globalCrawler = c.values.crawlProvider;
+        const v = c.values as { localMaxDocuments?: unknown; localMaxTotalMb?: unknown };
+        globalLimits = typeof v.localMaxDocuments === "number" && typeof v.localMaxTotalMb === "number" ? { maxDocuments: v.localMaxDocuments, maxTotalMb: v.localMaxTotalMb } : null;
+      })
+      // Only labels the Default option and the inherit hints; without it they name no value.
+      .catch(() => ((globalCrawler = null), (globalLimits = null)));
   });
 
   const VERSION_SEGMENT = /^v?(\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9.]+)?)$/;
@@ -97,7 +109,7 @@
     return `${what} suggested from the ${kind !== "local" ? "URL" : "folder name"}`;
   });
   const sourceId = $derived(libraryValue.trim() ? `${libraryValue.trim().toLowerCase()}@${versionValue.trim() || "unknown"}` : "");
-  const canSubmit = $derived(!submitting && !!locator.trim() && !!libraryValue.trim());
+  const canSubmit = $derived(!submitting && !!locator.trim() && !!libraryValue.trim() && !Object.keys(limitErrors).length);
   const crawlerOptions = $derived([
     { value: "", label: "" },
     { value: "builtin", label: "Built-in" },
@@ -111,6 +123,7 @@
   function reset() {
     locator = library = version = crawlProvider = ignoreText = graphIgnoreText = titleText = "";
     groupsDraft = [];
+    limitsDraft = { maxDocuments: "", maxTotalMb: "" };
     libraryEdited = versionEdited = includeCode = false;
     prepareAfter = buildGraph = true;
   }
@@ -120,6 +133,7 @@
     if (!canSubmit) return;
     error = "";
     fieldError = null;
+    limitServerError = null;
     submitting = true;
     // What happens after adding is fixed at submit time; edits made while the request runs must not change it.
     const graph = buildGraph;
@@ -128,6 +142,7 @@
     const graphIgnore = patternLines(graphIgnoreText);
     const title = titleText.trim();
     const groups = [...groupsDraft];
+    const localLimits = kind === "local" ? addLimitsBody(limitsDraft) : undefined;
     const body = {
       library: libraryValue.trim(),
       version: versionValue.trim(),
@@ -138,6 +153,7 @@
       ...(ignore.length ? { ignore } : {}),
       ...(graphIgnore.length ? { graphIgnore } : {}),
       ...(kind === "local" && includeCode ? { includeCode: true } : {}),
+      ...(localLimits ? { localLimits } : {}),
       ...(title ? { title } : {}),
       ...(groups.length ? { groups } : {}),
     };
@@ -147,13 +163,19 @@
       id = created?.id ?? `${body.library.toLowerCase()}@${body.version || "unknown"}`;
     } catch (err) {
       const field = err instanceof ApiError ? err.field : null;
-      if (field && (FIELDS as readonly string[]).includes(field)) fieldError = { field: field as FieldName, message: err instanceof ApiError ? err.message : errorText(err) };
+      const limitKey = limitFieldOf(field);
+      if (limitKey) limitServerError = { key: limitKey, message: err instanceof ApiError ? err.message : errorText(err) };
+      else if (field && (FIELDS as readonly string[]).includes(field)) fieldError = { field: field as FieldName, message: err instanceof ApiError ? err.message : errorText(err) };
       else error = errorText(err);
       submitting = false;
       // The pattern fields sit low in the sheet; bring the one with the error into view.
       if (isPatternField(field)) {
         await tick();
         document.getElementById(field === "ignore" ? "add-ignore" : "add-graph-ignore")?.focus();
+      }
+      if (limitKey) {
+        await tick();
+        document.getElementById(limitKey === "maxDocuments" ? "add-local-max-documents" : "add-local-max-total-mb")?.focus();
       }
       return;
     }
@@ -174,6 +196,26 @@
     else nav.addingSource = false;
   }
 </script>
+
+{#snippet limitField(key: LimitKey, id: string, label: string, unit: string)}
+  {@const err = limitError(key)}
+  <div class="flex flex-col gap-1.5">
+    <label for={id} class="text-[13px]">{label}{unit ? ` (${unit})` : ""}</label>
+    <input
+      {id}
+      class={input({ mono: true, invalid: !!err })}
+      type="text"
+      inputmode="numeric"
+      autocomplete="off"
+      placeholder="Global default"
+      aria-invalid={!!err}
+      aria-describedby="{id}-note"
+      bind:value={limitsDraft[key]}
+      oninput={() => limitServerError?.key === key && (limitServerError = null)}
+    />
+    <span id="{id}-note" class={cn("text-[12px] leading-4", err ? "font-medium text-bad" : "text-muted-foreground")} role={err ? "alert" : undefined}>{err ?? inheritText(key)}</span>
+  </div>
+{/snippet}
 
 <Sheet.Root bind:open={nav.addingSource}>
   <Sheet.Content aria-describedby="add-source-desc" onOpenAutoFocus={(e) => (e.preventDefault(), document.getElementById("add-locator")?.focus())}>
@@ -300,6 +342,17 @@
         </div>
       </div>
       <p id="add-ignore-hint" class={cn(footnote, "mt-1.5")}>Optional. Regular expressions matched against the document path, such as ^changelog/.</p>
+
+      {#if kind === "local"}
+        <fieldset class="mt-4" disabled={submitting}>
+          <legend class="text-[13px] font-medium">Collection limits</legend>
+          <div class="mt-1.5 grid grid-cols-2 gap-3">
+            {@render limitField("maxDocuments", "add-local-max-documents", "Max documents", "")}
+            {@render limitField("maxTotalMb", "add-local-max-total-mb", "Max total size", "MB")}
+          </div>
+          <p class={cn(footnote, "mt-1.5")}>Optional. Blank uses the global setting from Settings, 0 means no limit. A folder over a limit fails to prepare instead of being cut short.</p>
+        </fieldset>
+      {/if}
 
       <div class="mt-5 rounded-xl border border-border bg-card">
         {#if kind === "local"}

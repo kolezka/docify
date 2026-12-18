@@ -65,6 +65,13 @@ const CrawlLimits = z
     maxDepth: z.number().int().min(0).max(1000).nullable().optional(),
   })
   .strict();
+const LocalLimitsBody = z
+  .object({
+    maxDocuments: z.number().int().min(0).nullable().optional().openapi({ description: "Documents per prepare; 0 means no limit, null inherits `localMaxDocuments`" }),
+    maxTotalMb: z.number().int().min(0).nullable().optional().openapi({ description: "Total collected size in MB (1,000,000 bytes); 0 means no limit, null inherits `localMaxTotalMb`" }),
+  })
+  .strict();
+const EffectiveLocalLimits = z.object({ maxDocuments: z.number(), maxTotalMb: z.number() });
 const Crawl4aiOptions = z
   .object({
     stream: z.boolean().optional(),
@@ -102,6 +109,12 @@ export const SourceInfo = z
     ignore: z.array(z.string()),
     graphIgnore: z.array(z.string()),
     includeCode: z.boolean().openapi({ description: "Local sources: code and config files are collected too" }),
+    localLimits: z
+      .object({ maxDocuments: z.number().optional(), maxTotalMb: z.number().optional() })
+      .nullable()
+      .openapi({ description: "Local sources: the saved overrides, a missing key inherits; null for other kinds" }),
+    effectiveLocalLimits: EffectiveLocalLimits.nullable().openapi({ description: "Local sources: the limits the next prepare uses, 0 meaning none; null for other kinds and when `localLimitsError` is set" }),
+    localLimitsError: z.string().nullable().openapi({ description: "Local sources whose saved override is malformed: the reason, with `localLimits` and `effectiveLocalLimits` null and prepare refused until the override is fixed or reset; null otherwise" }),
     refreshCron: z.string().nullable(),
     title: z.string().nullable().openapi({ description: "Display name; null when the source has none" }),
     groups: z.array(z.string()).openapi({ description: "Groups this source belongs to" }),
@@ -173,6 +186,7 @@ export const AddSourceBody = z
     ignore: PatternList.optional().openapi({ description: "Regular expressions over document paths; matches are not collected" }),
     graphIgnore: PatternList.optional().openapi({ description: "Regular expressions over document paths; matches stay searchable but stay out of the graph" }),
     includeCode: z.boolean().optional().openapi({ description: "Local sources only: also collect code and config files" }),
+    localLimits: LocalLimitsBody.optional().openapi({ description: "Local sources only: override the global document and size limits" }),
     title: Title.optional(),
     groups: GroupList.optional(),
   })
@@ -187,6 +201,7 @@ export const PatchSourceBody = z
     ignore: PatternList.nullable().optional().openapi({ description: "Replaces the list; null or [] removes it" }),
     graphIgnore: PatternList.nullable().optional().openapi({ description: "Replaces the list; null or [] removes it" }),
     includeCode: z.boolean().optional().openapi({ description: "Local sources only: also collect code and config files from the next prepare" }),
+    localLimits: LocalLimitsBody.nullable().optional().openapi({ description: "Local sources only. An omitted key stays, null resets a key (or, for the whole object, both) to the global value" }),
     title: Title.nullable().optional().openapi({ description: "Display name; null or an empty string removes it" }),
     groups: GroupList.nullable().optional().openapi({ description: "Replaces the source's groups; null or [] removes it from every group" }),
   })

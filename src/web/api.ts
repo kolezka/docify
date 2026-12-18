@@ -6,7 +6,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { OpenAPIHono, createRoute, z, type RouteConfig } from "@hono/zod-openapi";
 import type { Context, MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { Docify, DocifyError, effectiveGeneration, sourceRegistration, validateGroups, validateIgnorePatterns, validateTitle, type SourceRow } from "../core/docify.ts";
+import { Docify, DocifyError, effectiveGeneration, sourceRegistration, validateGroups, validateIgnorePatterns, validateLocalLimits, validateTitle, type SourceRow } from "../core/docify.ts";
 import { ConfigError, describeConfig } from "../core/config.ts";
 import { discoverSources, open, outline, read, scope, search, searchMany, sources, renderScope, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { graphView } from "../core/graph-view.ts";
@@ -82,7 +82,10 @@ function invalidInput(result: { success: boolean; error?: z.ZodError; target: st
   if (result.success) return;
   const issue = result.error!.issues[0]!;
   const top = issue.path[0];
-  const field = result.target === "json" && typeof top === "string" ? top : undefined;
+  const key = issue.path[1];
+  // A bad limit is named down to its key, as the core names it, so the form marks that input.
+  const limitKey = top === "localLimits" && (key === "maxDocuments" || key === "maxTotalMb") ? `localLimits.${key}` : undefined;
+  const field = result.target === "json" && typeof top === "string" ? (limitKey ?? top) : undefined;
   if (field === "ignore" || field === "graphIgnore") {
     // The core's message names the bad pattern; the forms show it next to the field.
     try {
@@ -624,9 +627,9 @@ export function createApi(deps: ApiDeps) {
           throw new DocifyError("invalid_input", `path does not exist: ${b.locator}`);
         }
         if (!withinSourceRoots(real, sourceRoots)) throw new DocifyError("invalid_input", `local sources must be inside DOCIFY_SOURCE_ROOTS (${sourceRoots.join(delimiter)})`);
-        return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, ...labels }), 201);
+        return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: "local", locator: real, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, localLimits: b.localLimits, ...labels }), 201);
       }
-      return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, ...labels }), 201);
+      return json(docify.addSource({ library: b.library, repositoryConnection: b.repositoryConnection, version, kind: b.kind, locator: b.locator, crawlProvider: b.crawlProvider, crawl: b.crawl as never, ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode, localLimits: b.localLimits, ...labels }), 201);
     },
   );
   member(
@@ -643,7 +646,7 @@ export function createApi(deps: ApiDeps) {
       method: "patch",
       path: "/api/sources/{id}",
       tags: ["Sources"],
-      summary: "Change title, groups, refresh schedule, crawler settings or ignore patterns",
+      summary: "Change title, groups, refresh schedule, crawler settings, ignore patterns or local limits",
       description: "Every value is checked before anything is written, so a bad one leaves the whole request unapplied. Crawler settings and ignore patterns take effect on the next prepare; title and groups at once, also while the source prepares. The id never changes.",
       request: { params: s.SourceIdParam, body: s.jsonBody(s.PatchSourceBody) },
       responses: { 200: s.json(s.Ok, "Saved"), ...s.errors(400, 404, 415) },
@@ -654,18 +657,20 @@ export function createApi(deps: ApiDeps) {
       const crawler = b.crawlProvider !== undefined || b.crawl4ai !== undefined || b.crawl !== undefined;
       const ignoring = b.ignore !== undefined || b.graphIgnore !== undefined || b.includeCode !== undefined;
       const labelling = b.title !== undefined || b.groups !== undefined;
-      if (!crawler && !ignoring && !labelling && b.refreshCron === undefined) throw new DocifyError("invalid_input", "a source setting is required");
+      if (!crawler && !ignoring && !labelling && b.localLimits === undefined && b.refreshCron === undefined) throw new DocifyError("invalid_input", "a source setting is required");
       // Checked before anything is written, so a bad value cannot leave half of the request applied.
       for (const name of ["ignore", "graphIgnore"] as const) {
         if (b[name] !== undefined && b[name] !== null) validateIgnorePatterns(b[name], name);
       }
       if (b.title !== undefined) validateTitle(b.title);
       if (b.groups !== undefined) validateGroups(b.groups);
+      if (b.localLimits !== undefined && b.localLimits !== null) validateLocalLimits(b.localLimits);
       docify.db.transaction(() => {
         if (b.refreshCron !== undefined) docify.setRefreshCron(id, b.refreshCron);
         if (labelling) docify.updateSourceLabels(id, { title: b.title, groups: b.groups });
         if (crawler) docify.updateSourceCrawler(id, b.crawlProvider, b.crawl4ai, b.crawl);
         if (ignoring) docify.updateSourceIgnore(id, { ignore: b.ignore, graphIgnore: b.graphIgnore, includeCode: b.includeCode });
+        if (b.localLimits !== undefined) docify.updateSourceLocalLimits(id, b.localLimits);
       }).immediate();
       return json({ ok: true });
     },
