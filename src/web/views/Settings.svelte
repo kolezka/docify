@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Archive, Box, CircleCheck, CircleDot, Download, FileArchive, Gauge, GitBranch, Globe, HardDrive, Network, Pin, Terminal } from "@lucide/svelte";
+  import { Archive, Box, CircleCheck, CircleDot, Download, FileArchive, FolderOpen, Gauge, GitBranch, Globe, HardDrive, Network, Pin, Terminal } from "@lucide/svelte";
   import RepositoryConnections from "../components/RepositoryConnections.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Group from "../components/Group.svelte";
@@ -14,6 +14,7 @@
   import { api, ApiError, downloadBackup, errorText, uploadBackup, type ConfigDescription, type EditableConfig, type PathSetting, type PinsView } from "../lib/api.ts";
   import { graphChanges, graphErrors, graphForm, type GraphForm, type GraphKey, type GraphSwitch } from "../lib/graph-settings.ts";
   import { button, buttonVariants, cn, footnote, input } from "../lib/ui.ts";
+  import { settingLimitError } from "../lib/local-limits.ts";
 
   type Provider = EditableConfig["embeddingProvider"];
   type Form = Omit<EditableConfig, "graph"> & { graphEnabled: boolean; graph: GraphForm };
@@ -33,6 +34,8 @@
     "keepGenerations",
     "crawlProvider",
     "maxTotalMb",
+    "localMaxDocuments",
+    "localMaxTotalMb",
     "crawl4aiUrl",
     "crawl4aiApiKeyEnv",
     "crawl4aiTimeoutSeconds",
@@ -54,13 +57,14 @@
     { value: "builtin", label: "Built-in" },
     { value: "crawl4ai", label: "Crawl4AI server" },
   ];
-  const ICONS = { embeddings: Box, search: Gauge, crawling: Globe, graph: Network, storage: HardDrive, repositories: GitBranch, environment: Terminal, pins: Pin, backup: Archive } as const;
+  const ICONS = { embeddings: Box, search: Gauge, crawling: Globe, local: FolderOpen, graph: Network, storage: HardDrive, repositories: GitBranch, environment: Terminal, pins: Pin, backup: Archive } as const;
 
   // One section at a time; the first five fit the segmented control, the rest sit behind "More".
   const SECTIONS = [
     { id: "embeddings", title: "Embeddings", description: "How documents and queries are turned into vectors. Applies to the next preparation and to vector search." },
     { id: "search", title: "Search Quality", description: "Evidence thresholds and fusion weight. Measured values are in docs/evaluation.md." },
     { id: "crawling", title: "Web Crawling", description: "How URL sources are fetched when preparing. Local folders are always read from disk." },
+    { id: "local", title: "Local Sources", description: "Limits for local folders. A folder over a limit fails to prepare and the previous version keeps serving. Changes apply on the next preparation." },
     { id: "graph", title: "Semantic Graph", description: "Optional Graphify knowledge graph built while preparing. It calls an LLM through the variables below." },
     { id: "storage", title: "Storage", description: "Where Docify keeps its data. Paths that run or load code can only be changed in config.json or the environment." },
     { id: 'repositories', title: 'GitHub Connections', description: 'Manage the GitHub accounts that Docify can pull repositories from.' },
@@ -75,7 +79,7 @@
   ] as const;
   type SectionId = (typeof SECTIONS)[number]["id"];
   // Sections whose fields Save and Revert apply to.
-  const CONFIG_SECTIONS: SectionId[] = ["embeddings", "search", "crawling", "graph", "storage"];
+  const CONFIG_SECTIONS: SectionId[] = ["embeddings", "search", "crawling", "local", "graph", "storage"];
   const SECTION_KEY = "docify-settings-section";
 
   function loadSection(): SectionId {
@@ -103,6 +107,7 @@
   // Which section shows a field, so an error elsewhere can point there.
   function sectionOf(key: string): SectionId {
     if (key.startsWith("graph")) return "graph";
+    if (key.startsWith("local")) return "local";
     if (key.startsWith("embedding")) return "embeddings";
     if (key.startsWith("crawl") || key.startsWith("browserless") || key === "maxPages" || key === "maxDepth" || key === "maxTotalMb") return "crawling";
     if (key === "keepGenerations" || key === "logAgentRequests") return "storage";
@@ -211,6 +216,10 @@
       if (!Number.isSafeInteger(form[key]) || form[key] < min || form[key] > max) e[key] = `enter a whole number from ${min} to ${max}`;
     }
     if (!Number.isSafeInteger(form.maxTotalMb) || form.maxTotalMb < 0 || form.maxTotalMb > Math.floor(Number.MAX_SAFE_INTEGER / 1_000_000)) e.maxTotalMb = "enter a whole number, 0 for no limit";
+    for (const key of ["localMaxDocuments", "localMaxTotalMb"] as const) {
+      const err = settingLimitError(key, form[key]);
+      if (err) e[key] = err;
+    }
     if (form.graphEnabled) Object.assign(e, graphErrors(form.graph));
     if (!e.strongVectorSim && !e.weakVectorSim && form.weakVectorSim > form.strongVectorSim) e.weakVectorSim = "must not be above strong match similarity";
     return e;
@@ -552,6 +561,11 @@
               {@render field(form, "browserlessUrl", "Server URL", { sub: "Base URL without credentials or query parameters", placeholder: "https://…" })}
               {@render field(form, "browserlessApiKeyEnv", "Token variable", { sub: "Name only. The value stays in the environment.", env: true })}
               {@render field(form, "browserlessTimeoutSeconds", "Page timeout", { number: true, min: "1", unit: "s", width: "w-[140px]" })}
+            </Group>
+          {:else if section === "local"}
+            <Group title="Collection limits" hint="Defaults for every local folder. A folder can override either limit on its page; a blank override uses the value here.">
+              {@render field(form, "localMaxDocuments", "Max documents", { sub: "Files collected per folder; 0 means no limit", number: true, min: "0", step: "1", width: "w-[160px]" })}
+              {@render field(form, "localMaxTotalMb", "Max total size", { sub: "Total size of collected files per folder; 0 means no limit", number: true, min: "0", step: "1", unit: "MB", width: "w-[160px]" })}
             </Group>
           {:else if section === "graph"}
             <Group>

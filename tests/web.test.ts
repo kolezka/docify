@@ -319,6 +319,85 @@ test("crawl limits round trip through settings and source APIs", async () => {
   }
 });
 
+test("local limits round trip through settings and source APIs, local sources only", async () => {
+  const savedRoots = process.env.DOCIFY_SOURCE_ROOTS;
+  const roots = tempDir("docify-src-");
+  process.env.DOCIFY_SOURCE_ROOTS = roots;
+  cleanup.push(() => {
+    if (savedRoots === undefined) delete process.env.DOCIFY_SOURCE_ROOTS;
+    else process.env.DOCIFY_SOURCE_ROOTS = savedRoots;
+  });
+  const { call } = await setup();
+  expect((await call("/api/config", "PUT", { localMaxDocuments: 500, localMaxTotalMb: 50 })).status).toBe(200);
+  expect((await call("/api/config")).data.values).toMatchObject({ localMaxDocuments: 500, localMaxTotalMb: 50 });
+  expect((await call("/api/config", "PUT", { localMaxTotalMb: -1 })).status).toBe(400);
+  writeDocs(roots, { "a.md": "# A\n" });
+  const added = await call("/api/sources", "POST", { library: "folder", kind: "local", locator: roots, localLimits: { maxDocuments: 0, maxTotalMb: 5 }, ignore: ["^x/"] });
+  expect(added.status).toBe(201);
+  const id = added.data.id;
+  const read = async (sourceId = id) => (await call(`/api/sources/${encodeURIComponent(sourceId)}`)).data;
+  expect(await read()).toMatchObject({ localLimits: { maxDocuments: 0, maxTotalMb: 5 }, effectiveLocalLimits: { maxDocuments: 0, maxTotalMb: 5 } });
+  // Omitted keys stay, null resets one key, zero is kept as zero, other options are untouched.
+  expect((await call(`/api/sources/${id}`, "PATCH", { localLimits: { maxTotalMb: 7 } })).status).toBe(200);
+  expect((await read()).localLimits).toEqual({ maxDocuments: 0, maxTotalMb: 7 });
+  expect((await call(`/api/sources/${id}`, "PATCH", { localLimits: { maxTotalMb: null } })).status).toBe(200);
+  let source = await read();
+  expect(source.localLimits).toEqual({ maxDocuments: 0 });
+  expect(source.effectiveLocalLimits).toEqual({ maxDocuments: 0, maxTotalMb: 50 });
+  expect(source.ignore).toEqual(["^x/"]);
+  // A global change reaches every key the source inherits.
+  expect((await call("/api/config", "PUT", { localMaxTotalMb: 80 })).status).toBe(200);
+  expect((await read()).effectiveLocalLimits).toEqual({ maxDocuments: 0, maxTotalMb: 80 });
+  // A bad key is named by its dotted field on both routes; a bad shape or unknown key names the object.
+  const rejected: [unknown, string][] = [
+    [[], "localLimits"], ["5", "localLimits"], [{ maxPages: 3 }, "localLimits"],
+    [{ maxDocuments: -1 }, "localLimits.maxDocuments"], [{ maxDocuments: 1.5 }, "localLimits.maxDocuments"], [{ maxDocuments: 5, maxTotalMb: "3" }, "localLimits.maxTotalMb"],
+    [{ maxTotalMb: 1e300 }, "localLimits.maxTotalMb"], [{ maxTotalMb: 1e12 }, "localLimits.maxTotalMb"],
+  ];
+  for (const [localLimits, field] of rejected) {
+    const patched = await call(`/api/sources/${id}`, "PATCH", { localLimits, title: "Changed" });
+    expect([patched.status, patched.data.field]).toEqual([400, field]);
+    const posted = await call("/api/sources", "POST", { library: "bad", kind: "local", locator: roots, localLimits });
+    expect([posted.status, posted.data.field]).toEqual([400, field]);
+  }
+  // Other fields keep their top-level name.
+  expect((await call("/api/sources", "POST", { library: "bad", kind: "url", locator: "https://example.com/x/", crawl: { maxPages: 0 } })).data.field).toBe("crawl");
+  expect((await call(`/api/sources/${id}`, "PATCH", { title: 5 })).data.field).toBe("title");
+  source = await read();
+  expect(source.title).toBeNull();
+  expect(source.localLimits).toEqual({ maxDocuments: 0 });
+  expect((await call(`/api/sources/${id}`, "PATCH", { localLimits: null })).status).toBe(200);
+  expect(await read()).toMatchObject({ localLimits: {}, effectiveLocalLimits: { maxDocuments: 500, maxTotalMb: 80 } });
+
+  const web = await call("/api/sources", "POST", { library: "web", kind: "url", locator: "https://example.com/docs/" });
+  expect(await read(web.data.id)).toMatchObject({ localLimits: null, effectiveLocalLimits: null });
+  for (const kind of ["url", "git"]) {
+    const locator = kind === "git" ? "https://github.com/example/repo" : "https://example.com/other/";
+    expect((await call("/api/sources", "POST", { library: `bad-${kind}`, kind, locator, localLimits: { maxDocuments: 3 } })).status).toBe(400);
+  }
+  const patchedUrl = await call(`/api/sources/${web.data.id}`, "PATCH", { localLimits: { maxDocuments: 3 } });
+  expect(patchedUrl.status).toBe(400);
+  expect(patchedUrl.data.field).toBe("localLimits");
+});
+
+test("local limits: a malformed stored override marks its own row and leaves the others readable", async () => {
+  const { d, call } = await setup();
+  const root = writeDocs(tempDir("docify-local-"), { "a.md": "# A\n" });
+  d.addSource({ id: "broken", library: "broken", kind: "local", locator: root });
+  d.addSource({ id: "healthy", library: "healthy", kind: "local", locator: root, localLimits: { maxDocuments: 3 } });
+  d.db.run("UPDATE sources SET options = ? WHERE id = 'broken'", [JSON.stringify({ localLimits: { maxTotalMb: "1" } })]);
+  const list = await call("/api/sources");
+  expect(list.status).toBe(200);
+  const byId = Object.fromEntries(list.data.map((s: { id: string }) => [s.id, s]));
+  expect(byId.broken).toMatchObject({ localLimits: null, effectiveLocalLimits: null });
+  expect(byId.broken.localLimitsError).toContain("localLimits.maxTotalMb");
+  expect(byId.healthy).toMatchObject({ localLimits: { maxDocuments: 3 }, effectiveLocalLimits: { maxDocuments: 3, maxTotalMb: 50 }, localLimitsError: null });
+  const one = await call("/api/sources/broken");
+  expect(one.status).toBe(200);
+  expect(one.data).toMatchObject({ localLimits: null, effectiveLocalLimits: null, localLimitsError: byId.broken.localLimitsError });
+  expect((await call("/api/sources/healthy")).data.localLimitsError).toBeNull();
+});
+
 test("ignore patterns round trip through the source APIs for URL and local sources", async () => {
   // Source roots are read when the server starts.
   const savedRoots = process.env.DOCIFY_SOURCE_ROOTS;

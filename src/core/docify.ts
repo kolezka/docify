@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, statSync } 
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { openDb, openQueryDb, nowIso, SCHEMA_VERSION } from "./db.ts";
-import { configFilePath, loadConfig, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
+import { configFilePath, loadConfig, MAX_TOTAL_MB, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
 import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
 import { normalize } from "./normalize.ts";
@@ -145,6 +145,43 @@ function validateIncludeCode(value: unknown, kind: string): boolean {
   if (kind !== "local") throw new DocifyError("invalid_input", "includeCode applies only to local folder sources", "includeCode");
   return true;
 }
+// Saved per-source override of the global local folder limits. A missing or null key inherits.
+export interface LocalLimits { maxDocuments?: number | null; maxTotalMb?: number | null }
+export interface EffectiveLocalLimits { maxDocuments: number; maxTotalMb: number }
+const LOCAL_LIMIT_MAX = { maxDocuments: Number.MAX_SAFE_INTEGER, maxTotalMb: MAX_TOTAL_MB };
+
+// Checks request input and stored options alike, so a hand-edited row fails loudly instead of inheriting.
+export function validateLocalLimits(value: unknown): LocalLimits {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new DocifyError("invalid_input", "localLimits must be an object", "localLimits");
+  const out: LocalLimits = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (!Object.hasOwn(LOCAL_LIMIT_MAX, key)) throw new DocifyError("invalid_input", `localLimits has an unknown key: ${key}`, "localLimits");
+    const max = LOCAL_LIMIT_MAX[key as keyof LocalLimits];
+    if (v !== null && (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > max)) {
+      throw new DocifyError("invalid_input", `localLimits.${key} must be a whole number from 0 to ${max}, or null to inherit`, `localLimits.${key}`);
+    }
+    out[key as keyof LocalLimits] = v as number | null;
+  }
+  return out;
+}
+
+// The one decoder of the saved `localLimits` option for read, prepare and edit: a missing or null
+// object or key inherits, anything else malformed throws.
+export function storedLocalLimits(stored: unknown): LocalLimits {
+  return stored === undefined || stored === null ? {} : localOverrides(validateLocalLimits(stored));
+}
+
+// The one place local overrides meet the global defaults; 0 stays 0 (no limit), only nullish inherits.
+export function resolveLocalLimits(config: Pick<DocifyConfig, "localMaxDocuments" | "localMaxTotalMb">, stored?: unknown): EffectiveLocalLimits {
+  const local = storedLocalLimits(stored);
+  return { maxDocuments: local.maxDocuments ?? config.localMaxDocuments, maxTotalMb: local.maxTotalMb ?? config.localMaxTotalMb };
+}
+
+// Stored overrides without the null (inherit) keys.
+function localOverrides(value: LocalLimits): LocalLimits {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null));
+}
+
 const compileIgnore = (value: unknown, name: "ignore" | "graphIgnore") => validateIgnorePatterns(value ?? [], name).map((pattern) => new RegExp(pattern));
 
 export interface AddSourceInput {
@@ -162,6 +199,8 @@ export interface AddSourceInput {
   graphIgnore?: string[];
   // Local sources only: also collect code and configuration files.
   includeCode?: boolean;
+  // Local sources only: per-source document and size limits; a missing key inherits the global one.
+  localLimits?: unknown;
   // Display name; the id is unchanged by it.
   title?: string | null;
   // Named groups an agent can search together.
@@ -443,6 +482,8 @@ export class Docify {
     const ignore = input.ignore === undefined ? [] : validateIgnorePatterns(input.ignore, "ignore");
     const graphIgnore = input.graphIgnore === undefined ? [] : validateIgnorePatterns(input.graphIgnore, "graphIgnore");
     const includeCode = validateIncludeCode(input.includeCode, input.kind);
+    if (input.localLimits !== undefined && input.kind !== "local") throw new DocifyError("invalid_input", "localLimits applies only to local folder sources", "localLimits");
+    const localLimits = input.localLimits === undefined ? {} : localOverrides(validateLocalLimits(input.localLimits));
     const title = input.title === undefined ? null : validateTitle(input.title);
     const groups = input.groups === undefined ? [] : validateGroups(input.groups);
     let locator = input.locator.trim();
@@ -482,6 +523,7 @@ export class Docify {
         ...(ignore.length ? { ignore } : {}),
         ...(graphIgnore.length ? { graphIgnore } : {}),
         ...(includeCode ? { includeCode } : {}),
+        ...(Object.keys(localLimits).length ? { localLimits } : {}),
         ...(title ? { title } : {}),
         ...(groups.length ? { groups } : {}),
       }), nowIso()],
@@ -573,6 +615,23 @@ export class Docify {
         if (validateIncludeCode(patch.includeCode ?? undefined, source.kind)) options.includeCode = true;
         else delete options.includeCode;
       }
+      this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
+      return this.requireSource(id);
+    }).immediate();
+  }
+
+  // Local sources only. A number sets a key, null resets it to the global value, an omitted key
+  // stays as it is; null for the whole object resets both. Applies at the next prepare.
+  updateSourceLocalLimits(id: string, patch: unknown): SourceRow {
+    const changes = patch === null ? null : validateLocalLimits(patch);
+    return this.db.transaction(() => {
+      const source = this.requireSource(id);
+      if (source.kind !== "local") throw new DocifyError("invalid_input", "localLimits applies only to local folder sources", "localLimits");
+      if (leaseAlive(source.lock_pid, source.lock_at)) throw new DocifyError("busy", `source ${id} is being prepared`);
+      const options = JSON.parse(source.options);
+      const next = changes === null ? {} : localOverrides({ ...storedLocalLimits(options.localLimits), ...changes });
+      if (Object.keys(next).length) options.localLimits = next;
+      else delete options.localLimits;
       this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
       return this.requireSource(id);
     }).immediate();
@@ -975,13 +1034,14 @@ export class Docify {
     try {
       const continued = crawling ? this.openSavedCrawl(source, opts, saved) : null;
       await checkpoint("collect");
-      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[]; includeCode?: boolean };
+      const sourceOpts = JSON.parse(source.options) as { crawl?: Partial<CrawlLimits>; crawlProvider?: CrawlProvider; crawl4ai?: Crawl4aiSourceOptions; ignore?: string[]; graphIgnore?: string[]; includeCode?: boolean; localLimits?: unknown };
       const ignore = compileIgnore(sourceOpts.ignore, "ignore");
       const graphIgnore = compileIgnore(sourceOpts.graphIgnore, "graphIgnore");
       const inGraph = (path: string) => !graphIgnore.some((pattern) => pattern.test(path));
       const provider = source.kind !== "url" ? source.kind : (sourceOpts.crawlProvider ?? this.config.crawlProvider);
       if (provider !== "local" && provider !== "git") validateCrawlProvider(provider);
-      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: totalBytesLimit(this.config.maxTotalMb) } : {}), ...sourceOpts.crawl };
+      const local = source.kind === "local" ? resolveLocalLimits(this.config, sourceOpts.localLimits) : null;
+      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: totalBytesLimit(this.config.maxTotalMb) } : {}), ...sourceOpts.crawl, ...(local ? { maxDocuments: local.maxDocuments, maxTotalBytes: totalBytesLimit(local.maxTotalMb) } : {}) };
       // A continued crawl keeps the time it first downloaded, since most of its pages are from then.
       const downloadedAt = continued?.startedAt ?? nowIso();
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];

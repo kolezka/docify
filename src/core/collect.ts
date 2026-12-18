@@ -18,6 +18,8 @@ export interface CrawlLimits {
   maxDepth: number;
   maxBytesPerPage: number;
   maxTotalBytes: number;
+  // Local folders only; 0 means no limit. URL and Git sources keep their own caps.
+  maxDocuments: number;
   maxRedirects: number;
   timeoutMs: number;
 }
@@ -27,6 +29,7 @@ export const DEFAULT_LIMITS: CrawlLimits = {
   maxDepth: 2,
   maxBytesPerPage: 5_000_000,
   maxTotalBytes: 50_000_000,
+  maxDocuments: 10_000,
   maxRedirects: 5,
   timeoutMs: 20_000,
 };
@@ -80,7 +83,6 @@ export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS,
       ignored++;
       continue;
     }
-    if (docs.length >= limits.maxPages * 40) throw new Error(`more than ${limits.maxPages * 40} documents under ${abs}`);
     const bytes = new Uint8Array(readFileSync(f));
     const kind = kindOf(f)!;
     if (bytes.length > limits.maxBytesPerPage) {
@@ -90,6 +92,8 @@ export function collectLocal(root: string, limits: CrawlLimits = DEFAULT_LIMITS,
     if (kind === "code" && bytes.includes(0)) continue;
     total += bytes.length;
     if (total > limits.maxTotalBytes) throw new Error(`source exceeds the ${kb(limits.maxTotalBytes)} total size limit`);
+    // Counted after the per-file skips, so a skipped file never trips the limit.
+    if (limits.maxDocuments !== 0 && docs.length >= limits.maxDocuments) throw new Error(`more than ${limits.maxDocuments} documents under ${abs}`);
     docs.push({ path, url: null, kind, bytes });
   }
   if (ignored) log("info", `Ignored ${ignored} files matching the source's ignore patterns`);

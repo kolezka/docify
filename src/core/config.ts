@@ -65,6 +65,9 @@ export interface DocifyConfig {
   maxPages: number;
   maxDepth: number;
   maxTotalMb: number; // 1 MB = 1,000,000 bytes; 0 means no limit
+  // Local folders; each 0 means no limit for that one. A source's localLimits override them.
+  localMaxDocuments: number;
+  localMaxTotalMb: number;
   crawl4aiUrl: string;
   // Name of the environment variable holding the Crawl4AI bearer token, never the value.
   crawl4aiApiKeyEnv: string;
@@ -162,6 +165,8 @@ export function defaultConfig(home: string, env: Env = process.env): DocifyConfi
     maxPages: 50,
     maxDepth: 2,
     maxTotalMb: 50,
+    localMaxDocuments: 10_000,
+    localMaxTotalMb: 50,
     crawl4aiUrl: "http://127.0.0.1:11235",
     crawl4aiApiKeyEnv: "CRAWL4AI_API_KEY",
     crawl4aiTimeoutSeconds: 120,
@@ -196,6 +201,8 @@ export function withConfigFile(defaults: DocifyConfig, file: Record<string, unkn
   const config = { ...defaults, ...(file as Partial<DocifyConfig>) };
   config.maxTotalMb = legacyMaxTotalMb(file) ?? config.maxTotalMb;
   numberField("maxTotalMb", config.maxTotalMb, 0, MAX_TOTAL_MB, true);
+  numberField("localMaxDocuments", config.localMaxDocuments, 0, Number.MAX_SAFE_INTEGER, true);
+  numberField("localMaxTotalMb", config.localMaxTotalMb, 0, MAX_TOTAL_MB, true);
   // A string such as "false" is truthy, so anything but a boolean would turn logging on.
   if ("logAgentRequests" in file && typeof file.logAgentRequests !== "boolean") throw new ConfigError("logAgentRequests must be true or false", "logAgentRequests");
   return config;
@@ -225,6 +232,8 @@ export const EDITABLE_KEYS = [
   "maxPages",
   "maxDepth",
   "maxTotalMb",
+  "localMaxDocuments",
+  "localMaxTotalMb",
   "crawl4aiUrl",
   "crawl4aiApiKeyEnv",
   "crawl4aiTimeoutSeconds",
@@ -433,6 +442,12 @@ export function validateConfigPatch(input: unknown): ConfigPatch {
         break;
       case "maxTotalMb":
         out.maxTotalMb = numberField(key, v, 0, MAX_TOTAL_MB, true);
+        break;
+      case "localMaxDocuments":
+        out.localMaxDocuments = numberField(key, v, 0, Number.MAX_SAFE_INTEGER, true);
+        break;
+      case "localMaxTotalMb":
+        out.localMaxTotalMb = numberField(key, v, 0, MAX_TOTAL_MB, true);
         break;
       case "crawlProvider":
         if (v !== "builtin" && v !== "crawl4ai") throw new ConfigError("crawlProvider must be builtin or crawl4ai", key);

@@ -16,6 +16,7 @@ Sidebar, Button (primary, outline, danger, icon), Input, Textarea, Select, Popov
 
 - One filled primary button per area; everything else outline. Destructive actions use the danger outline and confirm in a Dialog.
 - Menus and popovers close on Escape and outside click; choosing an option updates the trigger's label.
+- Form fields (HIG Entering data, apple@unknown p_06754a0d65439469f288 and p_4d1cc41f367b8ec77041): every field has a persistent visible label, a hint below it that stays while typing, and an inline error in the hint's place (red, `role="alert"`, linked by `aria-describedby`). Fields of one group share a width and align. An optional override field is blank to inherit, with "Global default" as placeholder and the inherited value in the hint; 0 is spelled out as "No limit" wherever a limit is shown.
 
 ## Tokens
 

@@ -9,6 +9,7 @@ function source(id: string, groups: string[], patch: Partial<SourceInfo> = {}): 
   return {
     id, groups, title: null, library: id, version: null, kind: "url", locator: "https://example.com", summary: null,
     crawl: null, effectiveCrawl: null, crawlProvider: null, effectiveCrawlProvider: null, ignore: [], graphIgnore: [], includeCode: false,
+    localLimits: null, effectiveLocalLimits: null, localLimitsError: null,
     refreshCron: null, state: "ready", graphRetry: null, savedCrawl: null,
     activeGeneration: { id: 1, activatedAt: null, downloadedAt: null, embeddingModel: null, embeddingDims: null, graphStatus: "ok", stats: { passages: 12 } },
     latest: null, ...patch,
