@@ -76,6 +76,8 @@ export interface DocifyConfig {
   browserlessUrl: string;
   browserlessApiKeyEnv: string;
   browserlessTimeoutSeconds: number;
+  // Each git command of a repository source (clone, pull, fetch); a large repository needs longer than a page.
+  gitTimeoutSeconds: number;
   graphifyBin: string;
   modelsDir: string;
   keepGenerations: number;
@@ -173,6 +175,7 @@ export function defaultConfig(home: string, env: Env = process.env): DocifyConfi
     browserlessUrl: "http://127.0.0.1:3000",
     browserlessApiKeyEnv: "BROWSERLESS_API_KEY",
     browserlessTimeoutSeconds: 120,
+    gitTimeoutSeconds: 120,
     graphifyBin: env.DOCIFY_GRAPHIFY_BIN ?? join(home, "graphify-venv", "bin", "graphify"),
     modelsDir: env.DOCIFY_MODELS_DIR ?? join(home, "models"),
     keepGenerations: 3,
@@ -203,6 +206,7 @@ export function withConfigFile(defaults: DocifyConfig, file: Record<string, unkn
   numberField("maxTotalMb", config.maxTotalMb, 0, MAX_TOTAL_MB, true);
   numberField("localMaxDocuments", config.localMaxDocuments, 0, Number.MAX_SAFE_INTEGER, true);
   numberField("localMaxTotalMb", config.localMaxTotalMb, 0, MAX_TOTAL_MB, true);
+  numberField("gitTimeoutSeconds", config.gitTimeoutSeconds, 1, 3600);
   // A string such as "false" is truthy, so anything but a boolean would turn logging on.
   if ("logAgentRequests" in file && typeof file.logAgentRequests !== "boolean") throw new ConfigError("logAgentRequests must be true or false", "logAgentRequests");
   return config;
@@ -240,6 +244,7 @@ export const EDITABLE_KEYS = [
   "browserlessUrl",
   "browserlessApiKeyEnv",
   "browserlessTimeoutSeconds",
+  "gitTimeoutSeconds",
   "logAgentRequests",
 ] as const;
 export type EditableKey = (typeof EDITABLE_KEYS)[number];
@@ -476,6 +481,9 @@ export function validateConfigPatch(input: unknown): ConfigPatch {
         break;
       case "browserlessTimeoutSeconds":
         out.browserlessTimeoutSeconds = numberField(key, v, 1, 3600);
+        break;
+      case "gitTimeoutSeconds":
+        out.gitTimeoutSeconds = numberField(key, v, 1, 3600);
         break;
       case "logAgentRequests":
         if (typeof v !== "boolean") throw new ConfigError("logAgentRequests must be true or false", key);
