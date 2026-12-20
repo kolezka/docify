@@ -1041,7 +1041,7 @@ export class Docify {
       const provider = source.kind !== "url" ? source.kind : (sourceOpts.crawlProvider ?? this.config.crawlProvider);
       if (provider !== "local" && provider !== "git") validateCrawlProvider(provider);
       const local = source.kind === "local" ? resolveLocalLimits(this.config, sourceOpts.localLimits) : null;
-      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: totalBytesLimit(this.config.maxTotalMb) } : {}), ...sourceOpts.crawl, ...(local ? { maxDocuments: local.maxDocuments, maxTotalBytes: totalBytesLimit(local.maxTotalMb) } : {}) };
+      const limits = { ...DEFAULT_LIMITS, ...(source.kind === "url" ? { maxPages: this.config.maxPages, maxDepth: this.config.maxDepth, maxTotalBytes: totalBytesLimit(this.config.maxTotalMb) } : {}), ...(source.kind === "git" ? { timeoutMs: this.config.gitTimeoutSeconds * 1000 } : {}), ...sourceOpts.crawl, ...(local ? { maxDocuments: local.maxDocuments, maxTotalBytes: totalBytesLimit(local.maxTotalMb) } : {}) };
       // A continued crawl keeps the time it first downloaded, since most of its pages are from then.
       const downloadedAt = continued?.startedAt ?? nowIso();
       const artifacts: { kind: "screenshot" | "pdf"; bytes: Uint8Array }[] = [];

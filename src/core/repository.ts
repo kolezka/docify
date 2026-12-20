@@ -8,6 +8,10 @@ import type { CollectLog, CrawlLimits, RawDoc } from "./collect.ts";
 
 const exec = promisify(execFile);
 
+// execFile reports a command it stopped at the time limit only as "Command failed".
+const timedOut = (err: unknown, signal?: AbortSignal) => !signal?.aborted && (err as { killed?: boolean }).killed === true && (err as { signal?: unknown }).signal === "SIGTERM";
+const timeoutError = (command: string, limits: CrawlLimits) => new Error(`git ${command} timed out after ${limits.timeoutMs / 1000} s; raise the gitTimeoutSeconds setting`);
+
 export function repositoryUrl(input: string): string {
   const u = URL.canParse(input) ? new URL(input) : null;
   if (!u || u.protocol !== "https:" || u.username || u.password || u.search || u.hash || u.pathname === "/") {
@@ -26,10 +30,14 @@ export async function collectRepository(locator: string, limits: CrawlLimits, ig
   const url = repositoryUrl(locator);
   const parent = dirname(cache);
   await mkdir(parent, { recursive: true, mode: 0o700 });
-  const git = async (cwd: string, ...args: string[]) => (await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false", ...args], {
-    cwd, maxBuffer: 1024 * 1024, timeout: limits.timeoutMs, signal,
-    env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https", LC_ALL: "C" },
-  })).stdout.trim();
+  const git = async (cwd: string, ...args: string[]) => {
+    try {
+      return (await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false", ...args], {
+        cwd, maxBuffer: 1024 * 1024, timeout: limits.timeoutMs, signal,
+        env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https", LC_ALL: "C" },
+      })).stdout.trim();
+    } catch (err) { throw timedOut(err, signal) ? timeoutError(args[0]!, limits) : err; }
+  };
   const cached = await stat(cache).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") throw err; return null; });
   if (!cached) {
     log("info", "git clone: initializing repository cache");
@@ -63,8 +71,9 @@ export async function fetchRepository(locator: string, limits: CrawlLimits, igno
   await git(['init', '--quiet', '--bare', '--template=', '.']);
   try {
     await git(['-c', 'http.followRedirects=false', 'fetch', '--no-tags', '--depth=1', '--', url, '+HEAD:refs/docify/pulled'], token);
-  } catch {
+  } catch (err) {
     signal?.throwIfAborted();
+    if (timedOut(err, signal)) throw timeoutError('fetch', limits);
     throw new Error('Repository fetch failed');
   }
   const commit = (await git(['rev-parse', '--verify', 'refs/docify/pulled^{commit}'])).trim();

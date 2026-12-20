@@ -42,6 +42,7 @@
     "browserlessUrl",
     "browserlessApiKeyEnv",
     "browserlessTimeoutSeconds",
+    "gitTimeoutSeconds",
   ] as const;
   // Settings a newer server adds; each is shown and saved only when /api/config reports it.
   const OPTIONAL_KEYS = ["logAgentRequests"] as const;
@@ -63,7 +64,7 @@
   const SECTIONS = [
     { id: "embeddings", title: "Embeddings", description: "How documents and queries are turned into vectors. Applies to the next preparation and to vector search." },
     { id: "search", title: "Search Quality", description: "Evidence thresholds and fusion weight. Measured values are in docs/evaluation.md." },
-    { id: "crawling", title: "Web Crawling", description: "How URL sources are fetched when preparing. Local folders are always read from disk." },
+    { id: "crawling", title: "Web Crawling", description: "How URL and repository sources are fetched when preparing. Local folders are always read from disk." },
     { id: "local", title: "Local Sources", description: "Limits for local folders. A folder over a limit fails to prepare and the previous version keeps serving. Changes apply on the next preparation." },
     { id: "graph", title: "Semantic Graph", description: "Optional Graphify knowledge graph built while preparing. It calls an LLM through the variables below." },
     { id: "storage", title: "Storage", description: "Where Docify keeps its data. Paths that run or load code can only be changed in config.json or the environment." },
@@ -109,7 +110,7 @@
     if (key.startsWith("graph")) return "graph";
     if (key.startsWith("local")) return "local";
     if (key.startsWith("embedding")) return "embeddings";
-    if (key.startsWith("crawl") || key.startsWith("browserless") || key === "maxPages" || key === "maxDepth" || key === "maxTotalMb") return "crawling";
+    if (key.startsWith("crawl") || key.startsWith("browserless") || key.startsWith("git") || key === "maxPages" || key === "maxDepth" || key === "maxTotalMb") return "crawling";
     if (key === "keepGenerations" || key === "logAgentRequests") return "storage";
     return "search";
   }
@@ -209,7 +210,7 @@
   const clientErrors = $derived.by(() => {
     const e: Record<string, string> = {};
     if (!form) return e;
-    for (const key of ["embeddingDims", "embeddingTimeoutSeconds", "strongVectorSim", "weakVectorSim", "lexicalWeight", "keepGenerations", "crawl4aiTimeoutSeconds", "browserlessTimeoutSeconds"] as const) {
+    for (const key of ["embeddingDims", "embeddingTimeoutSeconds", "strongVectorSim", "weakVectorSim", "lexicalWeight", "keepGenerations", "crawl4aiTimeoutSeconds", "browserlessTimeoutSeconds", "gitTimeoutSeconds"] as const) {
       if (typeof form[key] !== "number" || Number.isNaN(form[key])) e[key] = "enter a number";
     }
     for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000]] as const) {
@@ -561,6 +562,9 @@
               {@render field(form, "browserlessUrl", "Server URL", { sub: "Base URL without credentials or query parameters", placeholder: "https://…" })}
               {@render field(form, "browserlessApiKeyEnv", "Token variable", { sub: "Name only. The value stays in the environment.", env: true })}
               {@render field(form, "browserlessTimeoutSeconds", "Page timeout", { number: true, min: "1", unit: "s", width: "w-[140px]" })}
+            </Group>
+            <Group title="Git repositories" hint="Applies to every repository source on its next pull. A command over the limit fails the pull and the previous version keeps serving.">
+              {@render field(form, "gitTimeoutSeconds", "Command timeout", { sub: "Each git clone, pull or fetch; a large repository needs more", number: true, min: "1", max: "3600", unit: "s", width: "w-[140px]" })}
             </Group>
           {:else if section === "local"}
             <Group title="Collection limits" hint="Defaults for every local folder. A folder can override either limit on its page; a blank override uses the value here.">
