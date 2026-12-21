@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-21)
+
+### Features
+
+- feat: point the Claude Code plugin at the shared Docify service by default
+- feat: make the git command timeout configurable
+- feat: configure local folder limits independently of web crawling
+- feat: settle the graph layout on screen instead of all at once
+
 ## 0.6.0 (2026-12-14)
 
 ### Features
