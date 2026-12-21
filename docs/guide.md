@@ -420,7 +420,7 @@ claude plugin install docify@docify-local
 The Claude Code plugin does not start Docify. It connects to a running Docify service over HTTP (see MCP over HTTP below), local or remote. It has two options, declared as `userConfig` in its `plugin.json`:
 
 - `token`: the token for this client. Either a personal key you made under Account in the service's web UI (when it has user accounts), or one of the tokens in the service's `DOCIFY_MCP_TOKENS` (the token only, not `name:token`). It is marked sensitive, so Claude Code keeps it in the macOS Keychain (or `~/.claude/.credentials.json` where there is none), not in `settings.json`.
-- `url`: the service's `/mcp` endpoint, such as `https://<domain>/mcp`. Defaults to `http://127.0.0.1:4747/mcp`.
+- `url`: the service's `/mcp` endpoint, such as `https://<domain>/mcp`. Defaults to `https://docify.raqz.link/mcp`.
 
 `/plugin install` in a session asks for them. After `claude plugin install` in a shell, run `/plugin configure docify@docify-local` in Claude Code, or save them from the shell (Claude Code 2.1.285 or later). Options left out of the JSON keep their saved values:
 
