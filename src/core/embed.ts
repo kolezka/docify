@@ -1,6 +1,7 @@
 import "./onnx-telemetry.ts";
 import { env, pipeline, type FeatureExtractionPipeline } from "@huggingface/transformers";
 import type { DocifyConfig } from "./config.ts";
+import { traceModelCall, type ModelResult } from "./opik.ts";
 
 export class ModelNotPreparedError extends Error {}
 
@@ -77,8 +78,26 @@ function openaiEndpoint(config: DocifyConfig) {
   return { url: `${root.endsWith("/v1") ? root : `${root}/v1`}/embeddings`, key };
 }
 
+// Only sizes are traced: batches hold whole documents, queries are private, and an error body can echo either.
 async function openaiPost(config: DocifyConfig, texts: string[], signal?: AbortSignal): Promise<number[][]> {
-  const { url, key } = openaiEndpoint(config);
+  const endpoint = openaiEndpoint(config);
+  const endTrace = traceModelCall({
+    operation: "embeddings", model: config.embeddingModel,
+    input: { texts: texts.length, characters: texts.reduce((n, t) => n + t.length, 0) },
+  });
+  try {
+    const { vectors, usage } = await openaiRequest(config, endpoint, texts, signal);
+    endTrace({ output: { vectors: vectors.length }, usage });
+    return vectors;
+  } catch (err) {
+    endTrace({ error: err instanceof PayloadTooLarge ? "payload too large" : signal?.aborted ? "cancelled" : (String(err).match(/HTTP \d+/)?.[0] ?? "request failed") });
+    throw err;
+  }
+}
+
+async function openaiRequest(
+  config: DocifyConfig, { url, key }: { url: string; key: string }, texts: string[], signal?: AbortSignal,
+): Promise<{ vectors: number[][]; usage?: ModelResult["usage"] }> {
   const timeout = AbortSignal.timeout(config.embeddingTimeoutSeconds * 1000);
   let res: Response;
   try {
@@ -100,9 +119,10 @@ async function openaiPost(config: DocifyConfig, texts: string[], signal?: AbortS
   const body = res.ok ? "" : (await res.text()).replaceAll(key, "<redacted>").slice(0, 200);
   if (res.status === 413 || (res.status === 400 && /context length|too long|too many tokens/i.test(body))) throw new PayloadTooLarge();
   if (!res.ok) throw new Error(`embedding server ${url} returned HTTP ${res.status} for model ${config.embeddingModel}: ${body}`);
-  const data = ((await res.json()) as { data?: { index: number; embedding: number[] }[] }).data ?? [];
+  const reply = (await res.json()) as { data?: { index: number; embedding: number[] }[]; usage?: ModelResult["usage"] };
+  const data = reply.data ?? [];
   if (data.length !== texts.length) throw new Error(`embedding server returned ${data.length} vectors for ${texts.length} inputs`);
-  return [...data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+  return { vectors: [...data].sort((a, b) => a.index - b.index).map((d) => d.embedding), usage: reply.usage };
 }
 
 // One vector per text, in order. Splits batches and shortens single texts the server rejects.
