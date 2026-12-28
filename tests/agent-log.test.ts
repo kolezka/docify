@@ -102,6 +102,7 @@ test("every registered tool is logged", async () => {
   const args: Record<string, Record<string, unknown>> = {
     docs_search: { query: "tusks" }, docs_grep: { pattern: "tusks", sources: ["walrus@1"] }, docs_read: { id: "p_00000000000000000000" },
     docs_outline: { source: "walrus@1" }, docs_open: { source: "walrus@1", path: "a.md" }, docs_sources: {}, docs_scope: { sources: ["walrus@1"] },
+    docs_groups: {}, docs_group: { name: "missing" },
   };
   expect(tools).toEqual(Object.keys(args).sort());
   for (const name of tools) await client.callTool({ name, arguments: args[name] });

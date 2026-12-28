@@ -904,3 +904,14 @@ test("the pause route is refused for a member and for a GET", async () => {
     await server.stop(true);
   }
 }, 30000);
+
+test("approved members can read a group but only an admin can request generation", async () => {
+  const { d, call, people } = await setup();
+  const { alice, admin } = await people();
+  d.addSource({ id: "example", library: "example", kind: "url", locator: "https://example.test/docs", groups: ["tools"] });
+  const path = "/api/groups/tools";
+  expect((await call(path)).status).toBe(401);
+  expect((await call(path, alice)).data).toEqual({ name: "tools", sources: [{ id: "example", library: "example", title: null, state: "not_indexed" }], preparedSourceCount: 0, summary: null });
+  expect((await call(`${path}/summary`, alice, "POST", {})).status).toBe(403);
+  expect((await call(`${path}/summary`, admin, "POST", {})).data.code).toBe("not_indexed");
+});

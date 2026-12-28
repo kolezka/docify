@@ -297,6 +297,13 @@ const LIBRARY_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,40}$/;
 // Group names share no namespace with source ids: no "@", so "bun@1" can never be a group.
 export const GROUP_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/;
+export const groupSummaryKey = (name: string) => `group_summary:${name}`;
+
+// For cache eviction only. A damaged label must not prevent repairing or removing its source.
+function groupSummaryCacheNames(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === "string" && GROUP_RE.test(name)) : [];
+}
+
 export const MAX_TITLE_LENGTH = 120;
 export const MAX_SOURCE_GROUPS = 20;
 
@@ -664,6 +671,8 @@ export class Docify {
     return this.db.transaction(() => {
       const source = this.requireSource(id);
       const options = JSON.parse(source.options);
+      const previousTitle = options.title ?? null;
+      const previousGroups = groupSummaryCacheNames(options.groups);
       if (title !== undefined) {
         if (title) options.title = title;
         else delete options.title;
@@ -671,6 +680,12 @@ export class Docify {
       if (groups !== undefined) {
         if (groups.length) options.groups = groups;
         else delete options.groups;
+      }
+      const nextGroups = groupSummaryCacheNames(options.groups);
+      for (const name of new Set([...previousGroups, ...nextGroups])) {
+        if (previousTitle !== (options.title ?? null) || previousGroups.includes(name) !== nextGroups.includes(name)) {
+          this.db.run("DELETE FROM meta WHERE key = ?", [groupSummaryKey(name)]);
+        }
       }
       this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
       return this.requireSource(id);
@@ -724,6 +739,12 @@ export class Docify {
     this.db.transaction(() => {
       for (const g of gens) this.deleteGenerationRows(g.id);
       this.db.run("DELETE FROM generations WHERE source_id = ?", [id]);
+      const labels = this.db.query<{ groups: string | null }, [string]>(
+        "SELECT CASE WHEN json_valid(options) THEN options -> 'groups' END AS groups FROM sources WHERE id = ?",
+      ).get(id);
+      for (const name of groupSummaryCacheNames(labels?.groups ? JSON.parse(labels.groups) : null)) {
+        this.db.run("DELETE FROM meta WHERE key = ?", [groupSummaryKey(name)]);
+      }
       this.db.run("DELETE FROM sources WHERE id = ?", [id]);
     })();
     rmSync(join(this.config.home, "snapshots", id), { recursive: true, force: true });

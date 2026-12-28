@@ -1714,13 +1714,18 @@ function localLimitsOf(docify: Docify, s: SourceRow): Pick<SourceInfo, "localLim
   return { localLimits: saved as SourceInfo["localLimits"], effectiveLocalLimits: resolveLocalLimits(docify.config, saved), localLimitsError: null };
 }
 
+export function sourceGenerationState(docify: ScopeReader, s: SourceRow) {
+  const latest = latestGeneration(docify, s);
+  const active = s.active_generation ? docify.getGeneration(s.active_generation) : null;
+  let state: SourceInfo["state"] = active ? "ready" : "not_indexed";
+  if (latest?.status === "staging") state = "preparing";
+  else if (latest?.status === "failed") state = active ? "stale" : "failed";
+  return { latest, active, state };
+}
+
 export function sources(docify: Docify): SourceInfo[] {
   return docify.listSourceRows().map((s) => {
-    const latest = latestGeneration(docify, s);
-    const active = s.active_generation ? docify.getGeneration(s.active_generation) : null;
-    let state: SourceInfo["state"] = active ? "ready" : "not_indexed";
-    if (latest?.status === "staging") state = "preparing";
-    else if (latest?.status === "failed") state = active ? "stale" : "failed";
+    const { latest, active, state } = sourceGenerationState(docify, s);
     const crawl = JSON.parse(s.options).crawl ?? {};
     return {
       summary: getSourceSummary(s),

@@ -452,6 +452,12 @@ export const LogResponse = z
 export const GroupParam = z.object({
   name: z.string().min(1).max(200).openapi({ param: { name: "name", in: "path" }, description: "Group name", example: "kotlin" }),
 });
+export const GroupOverview = z.object({
+  name: z.string(),
+  sources: z.array(SourceInfo.pick({ id: true, title: true, library: true, state: true })),
+  preparedSourceCount: z.number().int().nonnegative(),
+  summary: z.object({ text: z.string(), model: z.string(), generatedAt: z.string(), version: z.number().int() }).nullable(),
+}).openapi("GroupOverview");
 export const GroupPrepareBody = z
   .object({
     graph: z.boolean().default(true).openapi({ description: "Build the Graphify graph" }),

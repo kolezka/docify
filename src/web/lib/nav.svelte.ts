@@ -1,8 +1,8 @@
 import { session } from "./session.svelte.ts";
 import { matchShortcut, MODAL_SELECTOR } from "./shortcuts.ts";
 
-// Which view the window shows. "source" shows one source's page; the add sheet opens over any view.
-export type View = "search" | "graph" | "logs" | "settings" | "users" | "account" | "source";
+// Which view the window shows. Source and group pages have a selected item.
+export type View = "search" | "graph" | "logs" | "settings" | "users" | "account" | "source" | "group";
 
 // Logs, settings and users are for administrators. The server refuses the calls anyway;
 // this keeps a member from landing on a view that can only show an error.
@@ -13,16 +13,18 @@ const PANES_KEY = "docify-panes";
 
 export type InspectorKey = "search" | "graph" | "source";
 
-function load(): { view: View; sourceId: string | null } {
+function load(): { view: View; sourceId: string | null; groupName: string | null } {
   try {
     const raw = JSON.parse(sessionStorage.getItem(KEY) ?? "null");
-    if (raw && ["search", "graph", "logs", "settings", "users", "account", "source"].includes(raw.view)) {
-      return { view: raw.view, sourceId: typeof raw.sourceId === "string" ? raw.sourceId : null };
+    if (raw && ["search", "graph", "logs", "settings", "users", "account", "source", "group"].includes(raw.view)) {
+      const sourceId = typeof raw.sourceId === "string" ? raw.sourceId : null;
+      const groupName = typeof raw.groupName === "string" && raw.groupName ? raw.groupName : null;
+      return { view: raw.view === "group" && !groupName ? "search" : raw.view, sourceId, groupName };
     }
   } catch {
     // fall through to the default
   }
-  return { view: "search", sourceId: null };
+  return { view: "search", sourceId: null, groupName: null };
 }
 
 function loadPanes(): { sidebar: boolean; inspector: Record<InspectorKey, boolean> } {
@@ -43,6 +45,7 @@ function loadPanes(): { sidebar: boolean; inspector: Record<InspectorKey, boolea
 class Nav {
   view = $state<View>("search");
   sourceId = $state<string | null>(null);
+  groupName = $state<string | null>(null);
   // The sidebar row last clicked for a source shown under several groups; the others are its twins.
   sourceSection = $state<string | null>(null);
   addingSource = $state(false);
@@ -60,6 +63,7 @@ class Nav {
     const saved = load();
     this.view = saved.view;
     this.sourceId = saved.sourceId;
+    this.groupName = saved.groupName;
     const panes = loadPanes();
     this.sidebar = panes.sidebar;
     this.inspector = panes.inspector;
@@ -74,7 +78,7 @@ class Nav {
     return this.view;
   }
 
-  go(view: Exclude<View, "source">) {
+  go(view: Exclude<View, "source" | "group">) {
     this.view = view;
     this.compactSidebar = false;
     this.save();
@@ -84,6 +88,13 @@ class Nav {
     this.view = "source";
     this.sourceId = id;
     this.sourceSection = section;
+    this.compactSidebar = false;
+    this.save();
+  }
+
+  openGroup(name: string) {
+    this.view = "group";
+    this.groupName = name;
     this.compactSidebar = false;
     this.save();
   }
@@ -110,7 +121,7 @@ class Nav {
 
   save() {
     try {
-      sessionStorage.setItem(KEY, JSON.stringify({ view: this.view, sourceId: this.sourceId }));
+      sessionStorage.setItem(KEY, JSON.stringify({ view: this.view, sourceId: this.sourceId, groupName: this.groupName }));
     } catch {
       // the view is then not kept across reloads
     }
