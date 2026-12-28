@@ -60,3 +60,15 @@ test("every documented operation names its errors and the token scheme", () => {
     for (const [method, op] of Object.entries(ops)) expect([path, method, Object.keys(op.responses)]).toEqual([path, method, expect.arrayContaining(["401", "403", "503"])]);
   }
 });
+
+
+test("OpenAPI advertises personal bearer tokens on REST routes but not on session-only routes", () => {
+  const spec = openApiSpec();
+  expect(spec.security).toContainEqual({ docifyApiToken: [] });
+  expect(spec.components).toMatchObject({ securitySchemes: { docifyApiToken: { type: "http", scheme: "bearer" } } });
+  expect(spec.paths["/api/sources"]?.get).not.toHaveProperty("security");
+  for (const path of ["/api/me/api-tokens", "/api/me/api-tokens/{id}", "/api/me/keys", "/api/users", "/api/access"]) {
+    for (const op of Object.values(spec.paths[path]!)) expect(op).toHaveProperty("security", [{ docifySession: [] }]);
+  }
+  expect(spec.paths["/api/repository-connections/start"]?.post).toHaveProperty("security", [{ docifyToken: [] }, { docifySession: [] }]);
+});

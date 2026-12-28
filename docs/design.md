@@ -28,6 +28,11 @@ These are design defaults, not choices the user previously made between offline,
   write a query causes. It never touches `docify.sqlite`, snapshots or `config.json`, a failed
   note never fails the search, and without accounts, on stdio and in the CLI queries write
   nothing, as before.
+  Amendment 2026-12-28: an approved account can issue non-expiring personal REST API tokens.
+  They use `Authorization: Bearer` on REST routes, not MCP, and follow the current account role.
+  Account management and interactive OAuth are session-only. Tokens are hashed and kept in
+  `accounts.sqlite` outside backups. An account losing access or gaining the administrator role
+  loses its API tokens; the additive schema keeps this rule even across downgrade and re-upgrade.
   Third amendment, same day: administrators decide who gets in. An access list in
   `accounts.sqlite` holds GitHub organizations, logins and email addresses; a person who matches
   is a member from sign-in, and everyone else waits for approval or is refused, as the

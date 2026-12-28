@@ -26,6 +26,10 @@ export function parseBearerClients(value: string | undefined): BearerClient[] {
   return clients;
 }
 
+export function bearerToken(req: Request): string | undefined {
+  return /^Bearer\s+(\S+)\s*$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+}
+
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
 // Compares fixed-size digests against every client, so timing reveals neither length nor which client matched.
@@ -34,12 +38,12 @@ export function bearerAuth(clients: BearerClient[], other?: (token: string, req:
   const known = clients.map((c) => ({ name: c.name, digest: digest(c.token) }));
   const unauthorized = () => jsonError(401, "unauthorized", "missing or wrong bearer token", { "www-authenticate": 'Bearer realm="docify"' });
   return (req, ctx) => {
-    const match = /^Bearer\s+(\S+)\s*$/i.exec(req.headers.get("authorization") ?? "");
-    if (!match) return unauthorized();
-    const given = digest(match[1]!);
+    const token = bearerToken(req);
+    if (!token) return unauthorized();
+    const given = digest(token);
     let client: string | undefined;
     for (const k of known) if (timingSafeEqual(given, k.digest)) client = k.name;
-    client ??= other?.(match[1]!, req) ?? undefined;
+    client ??= other?.(token, req) ?? undefined;
     if (!client) return unauthorized();
     ctx.client = client;
     return null;
