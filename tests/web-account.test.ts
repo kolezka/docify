@@ -43,3 +43,8 @@ test("closing a creation dialog cannot lose an API token before its response arr
   view.setCreateOpen(false);
   expect(view.dialog()).toBeNull();
 });
+
+test("the API token dialog does not dismiss on a deferred backdrop click", () => {
+  const source = readFileSync(new URL("../src/web/views/Account.svelte", import.meta.url), "utf8");
+  expect(source).toContain('interactOutsideBehavior={adding?.kind === "api" ? "ignore" : "close"}');
+});

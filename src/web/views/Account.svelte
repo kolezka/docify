@@ -221,7 +221,7 @@
 </div>
 
 <Dialog.Root bind:open={() => adding !== null, setCreateOpen}>
-  <Dialog.Content width={480}>
+  <Dialog.Content width={480} interactOutsideBehavior={adding?.kind === "api" ? "ignore" : "close"}>
     {#if adding}
       {@const isApi = adding.kind === "api"}
       {#if adding.made}
