@@ -10,7 +10,6 @@ import { inventoryCursor, pathInventory } from "./path-inventory.ts";
 import { readNormalizedSnapshot, readSnapshotFile, snapshotRel } from "./snapshot-file.ts";
 import { sha256 } from "./hash.ts";
 import { hasQmdIndex, loadQmdSearch, type QmdSearch } from "./qmd.ts";
-import { QMD_RERANK_URL_ENV } from "./config.ts";
 import { rerankWithTei } from "./rerank.ts";
 import { isAbsolute, join, relative } from "node:path";
 
@@ -109,6 +108,7 @@ const STOP = new Set(
 const RRF_K = 60;
 const CANDIDATES = 30;
 const RERANK_WARNING = "Host reranker unavailable; using the original search ranking.";
+const RERANK_SHORT_WARNING = "TEI fallback";
 // Evidence tiers (docs/evaluation.md). Vector similarity alone does not separate
 // paraphrases from unrelated questions on the fixture corpus, so the middle tier
 // returns hits with a caveat instead of hiding them. The similarity thresholds are
@@ -288,17 +288,18 @@ function placeholders(n: number) {
   return Array.from({ length: n }, () => "?").join(",");
 }
 
-function exactSymbolHits(docify: Docify, query: string, gens: number[]): number[] {
+function exactSymbolHits(docify: Docify, query: string, gens: number[], candidates?: number[]): number[] {
   const { symbols } = queryTerms(query);
   const full = symbols.filter((s) => !s.startsWith("m_"));
-  if (!full.length || !gens.length) return [];
+  if (!full.length || !gens.length || candidates?.length === 0) return [];
   const terms = [...full.map((s) => `symbols:"${s}"`), ...methodTokens(query).map((m) => `heading:"${m.slice(2)}"`)];
   return docify.db
     .query<{ rowid: number }, (string | number)[]>(
       `SELECT f.rowid AS rowid FROM passages_fts f JOIN passages p ON p.rowid = f.rowid
-       WHERE passages_fts MATCH ? AND p.generation_id IN (${placeholders(gens.length)}) ORDER BY bm25(passages_fts, 4.0, 1.0, 8.0) LIMIT 3`,
+       WHERE passages_fts MATCH ? AND p.generation_id IN (${placeholders(gens.length)}) ${candidates
+         ? `AND f.rowid IN (${placeholders(candidates.length)})` : "ORDER BY bm25(passages_fts, 4.0, 1.0, 8.0) LIMIT 3"}`,
     )
-    .all(terms.join(" OR "), ...gens)
+    .all(terms.join(" OR "), ...gens, ...(candidates ?? []))
     .map((r) => r.rowid);
 }
 
@@ -575,15 +576,20 @@ export async function search(docify: Docify, input: SearchInput): Promise<Search
   const qmd = await qmdFor(docify, q.mode);
   const snapshot = docify.db.transaction(() => rankSnapshot(docify, q, qmd))();
   const result = finishSearch(docify, q, snapshot, nonce);
-  const endpoint = rerankEndpoint(q.mode, snapshot);
+  const endpoint = rerankEndpoint(docify, q.mode, snapshot);
   if (!endpoint) return result;
   const start = performance.now();
-  const reordered = await rerankHits(endpoint, result.query, result.hits, rerankDeadline(t0));
+  const reordered = await rerankHits(endpoint, result.query, result.hits, rerankDeadline(t0), (hit) => !snapshot.ranked!.exactIds.has(hit.id));
   if (reordered === undefined) return result;
   const timings = { ...result.timings, rerankMs: Math.round(performance.now() - start), totalMs: Math.round(performance.now() - t0) };
+  const hits = reordered ?? result.hits;
+  const notices = reordered === null ? [RERANK_WARNING, RERANK_SHORT_WARNING, ""] : [""];
   const warnings = reordered === null ? [...result.warnings, RERANK_WARNING] : result.warnings;
-  const candidate = finalize({ ...result, warnings, hits: reordered ?? result.hits, timings }, result.maxTokens, nonce);
-  return candidate.hits.length === result.hits.length ? candidate : { ...result, timings, warnings };
+  for (const notice of notices) {
+    const rendered = renderCounted((count) => renderText({ ...result, hits, warnings: notice ? [...result.warnings, notice] : result.warnings }, count, nonce));
+    if (rendered.tokens <= result.maxTokens) return { ...result, ...rendered, hits, timings, warnings };
+  }
+  return { ...result, timings, warnings };
 }
 
 interface PreparedQuery {
@@ -676,11 +682,13 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   const order = [...fused].sort((a, b) => b[1].score - a[1].score);
   const passages = loadPassages(docify, order.slice(0, CANDIDATES).map(([rowid]) => rowid), gens);
-  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdContributed: !!qmdHits?.length && lexicalWeight > 0, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+  const exactIds = new Set(mode === "combined" && docify.qmdRerankUrl
+    ? exactSymbolHits(docify, query, gens, [...passages.keys()]).map((rowid) => passages.get(rowid)!.id) : []);
+  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdContributed: !!qmdHits?.length && lexicalWeight > 0, exactIds, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
 }
 
-function rerankEndpoint(mode: Mode, snapshot: Snapshot): string | undefined {
-  return mode === "combined" && snapshot.ranked?.qmdContributed ? process.env[QMD_RERANK_URL_ENV]?.trim() || undefined : undefined;
+function rerankEndpoint(docify: Docify, mode: Mode, snapshot: Snapshot): string | undefined {
+  return mode === "combined" && snapshot.ranked?.qmdContributed ? docify.qmdRerankUrl?.trim() || undefined : undefined;
 }
 
 function rerankDeadline(start: number): number {
@@ -1008,16 +1016,21 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
     const { tokens, text } = renderCounted((count) => renderMany(draft, count, nonce));
     if (tokens <= maxTokens) {
       const original = { ...draft, mode, maxTokens, tokens, tokenizer: TOKENIZER, text };
-      const endpoints = snapshots.map((snapshot) => rerankEndpoint(mode, snapshot));
+      const endpoints = snapshots.map((snapshot) => rerankEndpoint(docify, mode, snapshot));
       if (!endpoints.some(Boolean)) return original;
       const deadline = rerankDeadline(t0);
-      const exact = new Set(results.flatMap((r) => r.hits.filter((hit) => hit.via.includes("symbol")).map((hit) => hit.id)));
+      const exact = new Set(snapshots.flatMap((snapshot) => [...(snapshot.ranked?.exactIds ?? [])]));
+      const assigned = new Set<string>();
       let ordered = hits;
       const failed: number[] = [];
       // One shared excerpt has one displayed rank. The first eligible query owns its slot.
       for (const [i, endpoint] of endpoints.entries()) {
         if (!endpoint) continue;
-        const reordered = await rerankHits(endpoint, results[i]!.query, ordered, deadline, (hit) => !exact.has(hit.id) && hit.queries.find((q) => endpoints[q - 1]) === i + 1);
+        const eligible = ordered.filter((hit) => !exact.has(hit.id) && !assigned.has(hit.id) && hit.queries.includes(i + 1));
+        if (eligible.length < 2) continue;
+        const ids = new Set(eligible.map((hit) => hit.id));
+        const reordered = await rerankHits(endpoint, results[i]!.query, ordered, deadline, (hit) => ids.has(hit.id));
+        for (const id of ids) assigned.add(id);
         if (reordered === null) failed.push(i);
         else if (reordered) ordered = reordered;
       }
@@ -1025,11 +1038,15 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
       const candidate = { ...draft, hits: ordered, queries: draft.queries.map((q, i) => ({
         ...q,
         hits: ordered.filter((hit) => hit.queries.includes(i + 1)).map((hit) => hit.rank),
-        warnings: failed.includes(i) ? [...q.warnings, RERANK_WARNING] : q.warnings,
       })) };
-      const rendered = renderCounted((count) => renderMany(candidate, count, nonce));
-      if (rendered.tokens <= maxTokens) return { ...original, ...candidate, ...rendered };
-      return { ...original, queries: original.queries.map((q, i) => failed.includes(i) ? { ...q, warnings: [...q.warnings, RERANK_WARNING] } : q) };
+      const withNotices = (d: ManyDraft, notice: string) => ({ ...d, queries: d.queries.map((q, i) => failed.includes(i) && notice ? { ...q, warnings: [...q.warnings, notice] } : q) });
+      for (const draft of [candidate, original]) {
+        for (const notice of failed.length ? [RERANK_WARNING, RERANK_SHORT_WARNING, ""] : [""]) {
+          const rendered = renderCounted((count) => renderMany(withNotices(draft, notice), count, nonce));
+          if (rendered.tokens <= maxTokens) return { ...original, ...withNotices(draft, RERANK_WARNING), ...rendered };
+        }
+      }
+      return original;
     }
     if (hits.length) hits.pop();
     else if (dropped < shared.length) dropped++;

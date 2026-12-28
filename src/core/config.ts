@@ -574,7 +574,7 @@ function pick(config: DocifyConfig): EditableConfig {
   return Object.fromEntries(EDITABLE_KEYS.map((k) => [k, config[k]])) as EditableConfig;
 }
 
-export function describeConfig(config: DocifyConfig, env: Env = process.env): ConfigDescription {
+export function describeConfig(config: DocifyConfig, env: Env = process.env, qmdRerankUrl?: string): ConfigDescription {
   const file = readConfigFile(config.home);
   const pathSetting = (key: "graphifyBin" | "modelsDir", variable: string): PathSetting => ({
     value: config[key],
@@ -598,7 +598,6 @@ export function describeConfig(config: DocifyConfig, env: Env = process.env): Co
   };
   addCredential(config.embeddingBaseUrlEnv, "embedding base URL");
   addCredential(config.embeddingApiKeyEnv, "embedding API key");
-  addCredential(QMD_RERANK_URL_ENV, "TEI reranker base URL for qmd Combined search");
   addCredential(config.graph?.baseUrlEnv, "graph base URL");
   addCredential(config.graph?.apiKeyEnv, "graph API key");
   addCredential(config.crawl4aiApiKeyEnv, "Crawl4AI token");
@@ -617,6 +616,7 @@ export function describeConfig(config: DocifyConfig, env: Env = process.env): Co
     environment: [
       ...own.map(([name, purpose]) => ({ name, purpose, set: env[name] !== undefined, value: env[name] ?? null })),
       ...[...credentials].map(([name, purposes]) => ({ name, purpose: purposes.join(", "), set: !!env[name], value: null })),
+      { name: QMD_RERANK_URL_ENV, purpose: "TEI reranker enabled at server launch", set: !!qmdRerankUrl?.trim(), value: null },
     ],
   };
 }

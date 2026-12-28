@@ -33,4 +33,5 @@ fi
 exec bun /app/src/cli.ts serve \
   --port "${DOCIFY_PORT:-4747}" \
   --host "${DOCIFY_HOST:-0.0.0.0}" \
+  --qmd-rerank-url="${DOCIFY_QMD_RERANK_URL:-}" \
   "$@"

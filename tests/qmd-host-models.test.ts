@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { describeConfig } from "../src/core/config.ts";
+import { Docify } from "../src/core/docify.ts";
 import { rerankWithTei } from "../src/core/rerank.ts";
 import { search, searchMany } from "../src/core/search.ts";
 import { newDocify, tempDir, writeDocs } from "./helpers.ts";
@@ -8,8 +10,6 @@ import { newDocify, tempDir, writeDocs } from "./helpers.ts";
 const ENV = "DOCIFY_QMD_RERANK_URL";
 
 test("qmd Combined reuses host vectors and reranks only in-scope candidates through TEI", async () => {
-  const previous = process.env[ENV];
-  delete process.env[ENV];
   const embeddings: { model: string; input: string[] }[] = [];
   const reranks: { query: string; texts: string[]; raw_scores: boolean; truncate: boolean }[] = [];
   let behavior: "rank" | "failure" | "duplicate" | "redirect" | "oversize" = "rank";
@@ -42,10 +42,12 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
   const home = tempDir();
   const docs = tempDir();
   const outside = tempDir();
-  const docify = newDocify(home, {
+  const config = {
     graph: null, lexicalProvider: "hybrid", embeddingProvider: "ollama", embeddingModel: "bge-m3",
     embeddingUrl: host.url.origin, embeddingDims: 2, embeddingQueryPrefix: "",
-  });
+  } as const;
+  const baselineStore = newDocify(home, config);
+  let docify = baselineStore;
   try {
     writeDocs(docs, {
       "exact.md": "# Quartz beacon\n\nQuartz beacon guides ships safely. Check the light before heading home. Write down the time in the log.\n",
@@ -66,10 +68,10 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     expect(await docify.prepare(source.id)).toMatchObject({ status: "unchanged", generationId: gen.generationId });
     expect(embeddings.flatMap(({ input }) => input)).toHaveLength(5);
 
-    process.env[ENV] = `${host.url.origin}/tei/`;
+    docify = new Docify(baselineStore.config, "query", `${host.url.origin}/tei/`);
     const withHost = await search(docify, input);
     expect(withHost.hits[0]?.citation.document).toBe("alternate.md");
-    expect(describeConfig(docify.config).environment.find((item) => item.name === ENV)).toMatchObject({ set: true, value: null });
+    expect(describeConfig(docify.config, {}, docify.qmdRerankUrl).environment.find((item) => item.name === ENV)).toMatchObject({ set: true, value: null });
     expect(withHost.hits[0]?.via).toEqual(expect.arrayContaining([expect.stringMatching(/^qmd#/), expect.stringMatching(/^vector#/), "tei#1"]));
     expect(withHost.hits[0]?.score).toBe(baseline.hits.find((hit) => hit.id === withHost.hits[0]?.id)?.score);
     expect(embeddings.at(-1)).toEqual({ model: "bge-m3", input: [input.query] });
@@ -94,10 +96,10 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     expect(unicode.status).toBe("ok");
     expect(unicode.hits.length).toBeGreaterThan(1);
     expect(reranks).toHaveLength(3);
-    docify.config.lexicalProvider = "builtin";
-    const builtinOnly = docify.addSource({ kind: "local", library: "builtin-only", locator: outside });
-    await docify.prepare(builtinOnly.id);
-    docify.config.lexicalProvider = "hybrid";
+    baselineStore.config.lexicalProvider = "builtin";
+    const builtinOnly = baselineStore.addSource({ kind: "local", library: "builtin-only", locator: outside });
+    await baselineStore.prepare(builtinOnly.id);
+    baselineStore.config.lexicalProvider = "hybrid";
     const unprepared = await search(docify, { ...input, sources: [source.id, builtinOnly.id] });
     expect(unprepared.status).toBe("ok");
     expect(unprepared.warnings.join(" ")).toContain("qmd index unavailable");
@@ -119,16 +121,13 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     // At a tight budget the failure warning cannot crowd out retrieved excerpts.
     behavior = "failure";
     const tightInput = { ...input, maxTokens: 200 };
-    const endpoint = process.env[ENV]!;
     // The response nonce also costs tokens; compare the two runs with the same nonce.
     const random = spyOn(crypto, "getRandomValues").mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
       if (array instanceof Uint32Array) array[0] = 0x12345678;
       return array;
     });
     try {
-      delete process.env[ENV];
-      const tightBaseline = await search(docify, tightInput);
-      process.env[ENV] = endpoint;
+      const tightBaseline = await search(baselineStore, tightInput);
       const tight = await search(docify, tightInput);
       expect(tightBaseline.hits).toHaveLength(2);
       expect(tight.status).toBe(tightBaseline.status);
@@ -136,6 +135,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
       expect(tight.warnings).toContain("Host reranker unavailable; using the original search ranking.");
       expect(tight.tokens).toBeLessThanOrEqual(tightInput.maxTokens);
       expect(tight.text).not.toContain("Host reranker unavailable");
+      expect(tight.text).toContain("TEI fallback");
     } finally {
       random.mockRestore();
     }
@@ -144,11 +144,45 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     docify.config.lexicalProvider = "builtin";
     await search(docify, input);
     expect(reranks).toHaveLength(8);
+    docify.config.lexicalProvider = "hybrid";
+    behavior = "rank";
+
+    writeDocs(docs, Object.fromEntries([1, 2, 3].map((n) => [`more-${n}.md`, `# API reference ${n}\n\n\`Beacon.scan\` reads the quartz beacon with option ${n}.\n`])));
+    await baselineStore.prepare(source.id);
+    const deepSymbols = await search(docify, { ...input, query: "Beacon.scan quartz beacon" });
+    expect(deepSymbols.hits.filter((hit) => hit.excerpt.includes("Beacon.scan"))).toHaveLength(4);
+    expect(deepSymbols.hits.filter((hit) => hit.via.includes("symbol"))).toHaveLength(3);
+    expect(reranks.at(-1)?.texts).toHaveLength(2);
+    expect(reranks.at(-1)?.texts.join("\n")).not.toContain("Beacon.scan");
+
+    const batchDocs = writeDocs(join(outside, "batch"), { "shared.md": "# Quartz beacon\n\nA quartz beacon flashes every minute.", "unique.md": "# Beacon\n\nA beacon is useful on a ship." });
+    const batchSource = baselineStore.addSource({ kind: "local", library: "batch", locator: batchDocs });
+    await baselineStore.prepare(batchSource.id);
+    docify.config.embeddingModel = "different-space";
+    docify.config.lexicalProvider = "qmd";
+    const shared = await searchMany(docify, { sources: [batchSource.id], queries: ["quartz beacon", "beacon"] });
+    expect(shared.queries.map((q) => q.hits.length)).toEqual([1, 2]);
+    expect(reranks.at(-1)?.query).toBe("beacon");
+    expect(reranks.at(-1)?.texts).toHaveLength(2);
+
+    baselineStore.saveConfig(config);
+    await Bun.write(join(outside, ".env"), `${ENV}=${host.url.origin}/tei/\n`);
+    const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+    const count = reranks.length;
+    const args = [process.execPath, cli, "search", input.query, "--source", source.id, "--json"];
+    for (const explicit of [false, true]) {
+      const child = Bun.spawn([...args, ...(explicit ? ["--qmd-rerank-url", `${host.url.origin}/tei/`] : [])], {
+        cwd: outside, env: { ...process.env, DOCIFY_HOME: home, [ENV]: undefined }, stdout: "pipe", stderr: "pipe",
+      });
+      const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect(status, stderr).toBe(0);
+      expect(JSON.parse(stdout).hits.some((hit: { via: string[] }) => hit.via.includes("tei#1"))).toBe(explicit);
+      expect(reranks.length).toBe(count + Number(explicit));
+    }
   } finally {
-    if (previous === undefined) delete process.env[ENV];
-    else process.env[ENV] = previous;
     await host.stop(true);
-    docify.close();
+    if (docify !== baselineStore) docify.close();
+    baselineStore.close();
     for (const dir of [home, docs, outside]) rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);

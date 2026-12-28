@@ -90,6 +90,7 @@ Servers:
                                 DOCIFY_ADMINS configure GitHub sign-in; DOCIFY_ACCOUNTS_ENABLED
                                 can require (true) or disable (false) accounts
   mcp [--require X.Y.Z]         MCP server on stdio; refuses to start when docify is older than X.Y.Z
+  --qmd-rerank-url URL          opt in to a trusted TEI endpoint for search, serve or mcp
 
   --version                     print the docify version
 `;
@@ -135,6 +136,7 @@ async function main(argv: string[]) {
       "context-lines": { type: "string" },
       "max-matches": { type: "string" },
       "graph-weight": { type: "string" },
+      "qmd-rerank-url": { type: "string" },
       require: { type: "string" },
       heading: { type: "string" },
       "start-line": { type: "string" },
@@ -163,13 +165,13 @@ async function main(argv: string[]) {
         throw new DocifyError("version_mismatch", err instanceof Error ? err.message : String(err));
       }
     }
-    await import("./mcp/stdio.ts").then((m) => m.startMcp());
+    await import("./mcp/stdio.ts").then((m) => m.startMcp(values["qmd-rerank-url"]));
     return;
   }
   if (command === "serve") {
     const port = Number(values.port ?? process.env.DOCIFY_PORT ?? 4747);
     const host = values.host ?? process.env.DOCIFY_HOST;
-    await import("./web/server.ts").then((m) => m.startServer(port, { host, allowedHosts: values["allowed-host"], accounts: m.accountsFromEnv() }));
+    await import("./web/server.ts").then((m) => m.startServer(port, { host, allowedHosts: values["allowed-host"], accounts: m.accountsFromEnv(), qmdRerankUrl: values["qmd-rerank-url"] }));
     return;
   }
   if (command === "grep") {
@@ -187,7 +189,7 @@ async function main(argv: string[]) {
     return;
   }
   const queryOnly = ["sources", "scope", "read", "search", "open", "outline", "groups"].includes(command);
-  const docify = new Docify({}, queryOnly ? "query" : "writer");
+  const docify = new Docify({}, queryOnly ? "query" : "writer", command === "search" ? values["qmd-rerank-url"] : undefined);
   try {
     switch (command) {
       case "setup":

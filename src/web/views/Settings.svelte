@@ -577,7 +577,7 @@
                   <dt class="font-medium">Host reranker</dt>
                   <dd class="text-muted-foreground">
                     <strong class="font-medium text-foreground">{desc.environment.some((e) => e.name === "DOCIFY_QMD_RERANK_URL" && e.set) ? "Configured" : "Not configured"}.</strong>
-                    Set <code>DOCIFY_QMD_RERANK_URL</code> on the server to send Combined search queries and top passages to your TEI reranker. If it is unavailable, Docify keeps its original ranking. No qmd models are loaded.
+                    Set <code>DOCIFY_QMD_RERANK_URL</code> in the container environment or pass <code>--qmd-rerank-url</code> when starting Docify. Combined search sends selected excerpts to your TEI reranker and keeps its original ranking if the service fails. No qmd models are loaded.
                   </dd>
                 </div>
               </dl>

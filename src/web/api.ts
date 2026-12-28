@@ -495,7 +495,7 @@ export function createApi(deps: ApiDeps) {
   );
   add(
     { method: "get", path: "/api/config", tags: ["Settings"], summary: "Read the settings", responses: { 200: s.json(s.ConfigView, "Values, defaults and which keys config.json sets"), ...s.errors() } },
-    () => json(describeConfig(docify.config)),
+    () => json(describeConfig(docify.config, process.env, docify.qmdRerankUrl)),
   );
   add(
     {
@@ -512,7 +512,7 @@ export function createApi(deps: ApiDeps) {
       if (groupSummaries.size) throw new DocifyError("busy", "cannot change settings while summarizing a group");
       for (const id of running.keys()) if (!workers.has(id)) throw new DocifyError("busy", `cannot change settings while summarizing ${id}`);
       docify.saveConfig(patch);
-      return json(describeConfig(docify.config));
+      return json(describeConfig(docify.config, process.env, docify.qmdRerankUrl));
     },
   );
   member(
