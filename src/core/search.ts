@@ -332,7 +332,7 @@ function lexicalRank(docify: Docify, query: string, gens: number[]) {
     .map((r) => ({ rowid: r.rowid, score: -r.score }));
 }
 
-function qmdRank(docify: Docify, query: string, scope: Scope, rank: QmdSearch) {
+function qmdRank(docify: Docify, query: string, scope: Scope, rank: QmdSearch, builtIn: () => ReturnType<typeof lexicalRank>) {
   // Use Docify's positive terms, not qmd syntax: e.g. --force names a flag, not an exclusion.
   const terms = queryTerms(query).words.join(" ");
   if (!terms) return [];
@@ -361,14 +361,14 @@ function qmdRank(docify: Docify, query: string, scope: Scope, rank: QmdSearch) {
   }
   // Each qmd file has its own term frequencies. Interleave local ranks and break ties with Docify's shared index.
   const global = scope.generations.size > 1 && candidates.length > 1
-    ? new Map(lexicalRank(docify, query, [...scope.generations.keys()]).map((hit, rank) => [hit.rowid, rank]))
+    ? new Map(builtIn().map((hit, rank) => [hit.rowid, rank]))
     : new Map<number, number>();
   return candidates.sort((a, b) => a.position - b.position || (global.get(a.rowid) ?? CANDIDATES) - (global.get(b.rowid) ?? CANDIDATES) || a.rowid - b.rowid)
     .slice(0, limit).map(({ rowid }) => ({ rowid, score: 0 }));
 }
 
 async function qmdFor(docify: Docify, mode: Mode) {
-  if ((mode !== "lexical" && mode !== "combined") || docify.config.lexicalProvider !== "qmd") return null;
+  if ((mode !== "lexical" && mode !== "combined") || docify.config.lexicalProvider === "builtin") return null;
   try {
     return await loadQmdSearch();
   } catch {
@@ -393,7 +393,7 @@ function vectorRank(docify: Docify, qv: Float32Array, gens: number[]) {
 
 // Seeds are nodes named in the query plus nodes grounded in the best lexical/vector passages.
 // One hop along extracted relations adds passages for related concepts on other pages.
-function graphRank(docify: Docify, query: string, gens: number[], seedPassages: number[]) {
+function graphRank(docify: Docify, query: string, gens: number[], seedPassages: number[], rankedSeeds: ReadonlySet<number>) {
   if (!gens.length) return [];
   const { words, symbols } = queryTerms(query);
   const nodes = docify.db
@@ -441,7 +441,7 @@ function graphRank(docify: Docify, query: string, gens: number[], seedPassages: 
   for (const [k, s] of nodeScore) {
     const [g, n] = k.split("\0") as [string, string];
     for (const p of groundStmt.all(Number(g), n)) {
-      if (seedPassages.includes(p.passage_rowid)) continue;
+      if (rankedSeeds.has(p.passage_rowid)) continue;
       passageScore.set(p.passage_rowid, (passageScore.get(p.passage_rowid) ?? 0) + s);
     }
   }
@@ -611,28 +611,42 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   const vectorGens = gens.filter((g) => scope.generations.get(g)!.generation.embedding_model === embeddingIdentity(docify.config));
   const graphGens = gens.filter((g) => scope.generations.get(g)!.generation.graph_status === "ok" || scope.generations.get(g)!.generation.graph_status === "partial");
   const tr = performance.now();
-  let qmdHits: ReturnType<typeof qmdRank> = null;
+  const provider = docify.config.lexicalProvider;
   const lexical = mode === "lexical" || mode === "combined";
-  if (lexical && docify.config.lexicalProvider === "qmd") {
-    if (qmd) qmdHits = qmdRank(docify, query, scope, qmd);
-    if (!qmdHits) scope.warnings.push(qmd
+  let builtInHits: ReturnType<typeof lexicalRank> | undefined;
+  const builtIn = () => builtInHits ??= lexicalRank(docify, query, gens);
+  const qmdHits = lexical && provider !== "builtin" && qmd ? qmdRank(docify, query, scope, qmd, builtIn) : null;
+  if (lexical && provider !== "builtin" && !qmdHits) {
+    scope.warnings.push(qmd
       ? "qmd index unavailable for this scope; using built-in lexical search. Prepare the selected sources to build it."
       : "qmd runtime unavailable; using built-in lexical search. Check the qmd installation.");
   }
   // qmd requires all terms; Docify also retrieves partial matches in questions.
-  const lex = lexical ? qmdHits?.length ? qmdHits : lexicalRank(docify, query, gens) : [];
+  const lexicalLists: [string, ReturnType<typeof lexicalRank>][] = [];
+  if (lexical && (provider === "hybrid" || !qmdHits?.length)) {
+    const hits = builtIn();
+    if (hits.length) lexicalLists.push(["lexical", hits]);
+  }
+  if (qmdHits?.length) lexicalLists.push(["qmd", qmdHits]);
   const vec = qv ? vectorRank(docify, qv, vectorGens) : [];
-  const seedPassages = mode === "combined" ? [...lex.slice(0, 3), ...vec.slice(0, 3)].map((r) => r.rowid) : [];
-  const gr = mode === "graph" || (mode === "combined" && graphWeight > 0) ? graphRank(docify, query, graphGens, seedPassages) : [];
+  // Split the existing lexical weight so turning on two lists doesn't double it against vectors.
+  const lexicalWeight = (mode === "combined" ? Math.max(0, docify.config.lexicalWeight) : 1) / Math.max(1, lexicalLists.length);
+  let gr: ReturnType<typeof graphRank> = [];
+  if (mode === "graph" || (mode === "combined" && graphWeight > 0)) {
+    const textSeeds = lexicalLists.flatMap(([, hits]) => hits.slice(0, 3).map((r) => r.rowid));
+    const vectorSeeds = vec.slice(0, 3).map((r) => r.rowid);
+    const seeds = new Set([...textSeeds, ...vectorSeeds]);
+    // Zero-weight text hits can seed the graph but will not appear in fusion on their own.
+    gr = graphRank(docify, query, graphGens, [...seeds], lexicalWeight > 0 ? seeds : new Set(vectorSeeds));
+  }
   timings.rankMs = Math.round(performance.now() - tr);
-  const lists: [string, { rowid: number; score: number }[]][] = [
-    [qmdHits?.length ? "qmd" : "lexical", lex],
-    ["vector", vec],
-    ["graph", gr],
+  const lists: [string, ReturnType<typeof lexicalRank>, number][] = [
+    ...lexicalLists.map(([name, list]): [string, typeof list, number] => [name, list, lexicalWeight]),
+    ["vector", vec, 1],
+    ["graph", gr, mode === "combined" ? graphWeight : 1],
   ];
   const fused = new Map<number, { score: number; via: string[] }>();
-  for (const [name, list] of lists) {
-    const weight = mode !== "combined" ? 1 : name === "graph" ? graphWeight : name === "vector" ? 1 : Math.max(0, docify.config.lexicalWeight);
+  for (const [name, list, weight] of lists) {
     if (!weight) continue;
     list.forEach((r, i) => {
       const e = fused.get(r.rowid) ?? { score: 0, via: [] };
@@ -650,7 +664,7 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   const order = [...fused].sort((a, b) => b[1].score - a[1].score);
   const passages = loadPassages(docify, order.slice(0, CANDIDATES).map(([rowid]) => rowid), gens);
-  return { scope, gens, ranked: { order, passages, lex, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+  return { scope, gens, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
 }
 
 // Evidence gate, packing and rendering. Reads nothing from the store.
@@ -682,13 +696,16 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
     return terms.length ? terms.filter(Boolean).length / terms.length : 0;
   };
   const bestVec = ranked.vec[0]?.score ?? 0;
-  const bestCoverage = Math.max(0, ...[...ranked.passages.values()].slice(0, 10).map((p) => coverage(p.heading_path + " " + p.text)));
+  const bestCoverage = Math.max(0, ...ranked.order.slice(0, 10).map(([rowid]) => {
+    const p = ranked.passages.get(rowid);
+    return p ? coverage(p.heading_path + " " + p.text) : 0;
+  }));
   const graphSeeded = mode === "graph" && ranked.gr.length > 0;
   const missingSymbol = snapshot.missingSymbol;
   let tier: "strong" | "weak" | "none" = "none";
   if (missingSymbol) tier = "none";
   else if (bestVec >= docify.config.strongVectorSim || bestCoverage >= STRONG_TERM_COVERAGE || graphSeeded) tier = "strong";
-  else if (bestVec >= docify.config.weakVectorSim || (mode === "lexical" && ranked.lex.length > 0)) tier = "weak";
+  else if (bestVec >= docify.config.weakVectorSim || (mode === "lexical" && ranked.hasLexicalHits)) tier = "weak";
   if (missingSymbol) base.warnings.push(`${missingSymbol} does not appear in the selected documentation`);
   if (tier === "weak") base.warnings.push("no passage matches strongly; these excerpts may not answer the question");
   const evidence = tier !== "none";

@@ -3,7 +3,119 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { read, search, searchMany } from "../src/core/search.ts";
 import { hasQmdIndex } from "../src/core/qmd.ts";
-import { newDocify, tempDir, writeDocs } from "./helpers.ts";
+import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
+
+test("hybrid keeps both text rankings, deduplicates results and leaves embedding behavior unchanged", async () => {
+  const home = tempDir();
+  const docs = tempDir();
+  const docify = newDocify(home, { graph: null });
+  try {
+    writeDocs(docs, {
+      "exact.md": "# Quartz beacon\n\nThe quartz beacon guides ships safely.\n",
+      "partial.md": "# Backup\n\nA quartz instrument flashes every minute.\n",
+    });
+    const source = docify.addSource({ kind: "local", library: "beacon", locator: docs });
+    const q = { query: "quartz beacon", mode: "lexical", library: "beacon" } as const;
+    const original = await docify.prepare(source.id);
+    const builtIn = await search(docify, q);
+    docify.saveConfig({ lexicalProvider: "hybrid", qmdCandidateLimit: 1 });
+    const fallback = await search(docify, q);
+    expect(fallback.hits).toEqual(builtIn.hits);
+    expect(fallback.warnings.join(" ")).toContain("qmd index unavailable");
+
+    const updated = await docify.prepare(source.id);
+    expect(updated).toMatchObject({ status: "activated", stats: { embedReused: 2 } });
+    expect(updated.generationId).not.toBe(original.generationId);
+    expect(hasQmdIndex(join(home, "snapshots", source.id, String(updated.generationId)))).toBe(true);
+    const hybrid = await search(docify, q);
+    expect(hybrid.hits.map((hit) => [hit.citation.document, hit.via])).toEqual([
+      ["exact.md", ["lexical#1", "qmd#1"]],
+      ["partial.md", ["lexical#2"]],
+    ]);
+    expect(hybrid.hits[0]?.score).toBe(builtIn.hits[0]?.score);
+    expect(hybrid.timings.embedMs).toBeUndefined();
+    expect((await searchMany(docify, { ...q, queries: [q.query] })).hits[0]?.via).toEqual(["lexical#1", "qmd#1"]);
+
+    const combined = { ...q, mode: "combined" } as const;
+    const combinedHybrid = await search(docify, combined);
+    expect(combinedHybrid.hits[0]?.via).toEqual(["lexical#1", "qmd#1", "vector#1"]);
+    expect(combinedHybrid.timings.embedMs).toBeNumber();
+    expect((await search(docify, { ...q, mode: "vector" })).hits[0]?.via).toEqual(["vector#1"]);
+    docify.saveConfig({ lexicalProvider: "qmd" });
+    expect(await docify.prepare(source.id)).toMatchObject({ status: "unchanged", generationId: updated.generationId });
+    const qmdOnly = await search(docify, combined);
+    expect(qmdOnly.hits[0]?.via).toEqual(["qmd#1", "vector#1"]);
+    expect(qmdOnly.hits[0]?.score).toBe(combinedHybrid.hits[0]?.score);
+    docify.saveConfig({ lexicalProvider: "builtin" });
+    expect((await search(docify, q)).hits[0]?.via).toEqual(["lexical#1"]);
+  } finally {
+    docify.close();
+    for (const dir of [home, docs]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("hybrid keeps graph neighbors eligible when lexical weight is zero", async () => {
+  const home = tempDir();
+  const docs = tempDir();
+  const docify = newDocify(home, { graph: { backend: "ollama", model: "fake", timeoutSeconds: 60 } });
+  try {
+    writeDocs(docs, {
+      "exact.md": "# Exact\n\n## Vessel controls\n\nQuartz beacon navigation guides ships safely.\n",
+      "partial.md": "# Partial\n\n## Emergency procedure\n\nA quartz beacon flashes every minute.\n",
+    });
+    const source = docify.addSource({ kind: "local", library: "beacon", locator: docs });
+    docify.saveConfig({ lexicalProvider: "qmd" });
+    const generation = await docify.prepare(source.id, { graphRunner: async (config, sourceId, documents) => {
+      const result = await fakeGraph(config, sourceId, documents);
+      const [a, b] = result.graph.nodes;
+      result.graph.links.push({ source: a!.id, target: b!.id, relation: "related" });
+      result.graphJsonText = JSON.stringify(result.graph);
+      return result;
+    } });
+    docify.db.run("UPDATE generations SET embedding_model = NULL WHERE id = ?", [generation.generationId]);
+    docify.saveConfig({ lexicalWeight: 0 });
+    const q = { query: "quartz beacon navigation", library: "beacon", graphWeight: 1 } as const;
+    const qmdOnly = await search(docify, q);
+    expect(qmdOnly.hits.find((hit) => hit.citation.document === "partial.md")?.via).toEqual([expect.stringMatching(/^graph#/)]);
+
+    docify.saveConfig({ lexicalProvider: "hybrid" });
+    const hybrid = await search(docify, q);
+    expect(hybrid.status).toBe("ok");
+    expect(hybrid.hits.find((hit) => hit.citation.document === "partial.md")?.via).toEqual([expect.stringMatching(/^graph#/)]);
+    docify.saveConfig({ lexicalWeight: 1 });
+    const withText = await search(docify, q);
+    expect(withText.hits.find((hit) => hit.citation.document === "partial.md")?.via).toEqual(["lexical#2"]);
+  } finally {
+    docify.close();
+    for (const dir of [home, docs]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("hybrid evaluates evidence by rank, not by stored passage order", async () => {
+  const home = tempDir();
+  const partial = tempDir();
+  const exact = tempDir();
+  const docify = newDocify(home, { graph: null });
+  try {
+    writeDocs(partial, Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`partial-${i}.md`, `# Backup\n\nA quartz instrument flashes ${i} times.\n`])));
+    writeDocs(exact, { "exact.md": "# Quartz beacon\n\nThe quartz beacon guides ships safely.\n" });
+    const a = docify.addSource({ kind: "local", library: "partial", locator: partial });
+    const b = docify.addSource({ kind: "local", library: "exact", locator: exact });
+    docify.saveConfig({ lexicalProvider: "hybrid" });
+    const partialGeneration = await docify.prepare(a.id);
+    const exactGeneration = await docify.prepare(b.id);
+    docify.db.run("UPDATE generations SET embedding_model = NULL WHERE id IN (?, ?)", [partialGeneration.generationId, exactGeneration.generationId]);
+    const q = { query: "quartz beacon", sources: [a.id, b.id] };
+    expect((await search(docify, { ...q, mode: "lexical" })).hits[0]?.citation.document).toBe("exact.md");
+    const combined = await search(docify, q);
+    expect(combined.status).toBe("ok");
+    expect(combined.hits[0]?.citation.document).toBe("exact.md");
+    expect(combined.hits[0]?.via).toEqual(["lexical#1", "qmd#1"]);
+  } finally {
+    docify.close();
+    for (const dir of [home, partial, exact]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("qmd opt-in builds a read-only index, scopes hits, and can roll back without preparing", async () => {
   const home = tempDir();

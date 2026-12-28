@@ -1069,7 +1069,7 @@ export class Docify {
         active.embedding_model === embeddingIdentity(this.config)
       ) ? active : null;
       if (unchanged) {
-        if (this.config.lexicalProvider !== "qmd" || hasQmdIndex(join(this.config.home, "snapshots", sourceId, String(unchanged.id)))) {
+        if (this.config.lexicalProvider === "builtin" || hasQmdIndex(join(this.config.home, "snapshots", sourceId, String(unchanged.id)))) {
           return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
         }
         try {
@@ -1246,7 +1246,7 @@ export class Docify {
     if (graphStatus !== "skipped" && !(graphStats.groundedNodes as number)) {
       throw new DocifyError("invalid_generation", "graph extraction produced no nodes grounded in passages");
     }
-    if (this.config.lexicalProvider === "qmd") {
+    if (this.config.lexicalProvider !== "builtin") {
       await c.checkpoint("qmd");
       try {
         await buildQmdIndex(this.config.home, snapshotDir, genId, opts.signal);

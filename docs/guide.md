@@ -376,16 +376,20 @@ Search statuses: `ok`, `weak_match` (hits with a low-confidence warning), `no_ma
 Docify can use [qmd](https://github.com/tobi/qmd/tree/v2.9.0) for local BM25 ranking. It passes Docify's search terms to qmd, not qmd query syntax: `--force` is a search term, not an exclusion. If qmd has no full match, Docify's built-in lexical ranker can still find partial matches. For several sources, Docify interleaves their local qmd ranks instead of comparing BM25 scores from different indexes. This does not use qmd embeddings, query expansion, reranking, or model downloads. Docify still owns scope, citations, exact-symbol boosts, evidence thresholds, token budgets, and the vector and graph parts of `combined` search.
 
 1. For a checkout, run `bun install --frozen-lockfile` to install the pinned qmd package. For Docker Compose or Coolify, set `DOCIFY_INSTALL_QMD=true` as a build variable and rebuild the image. A global `qmd` CLI installation is not used.
-2. In **Settings → Search Quality → Lexical provider**, select **qmd** and save. Or merge these keys into `config.json`:
+2. In **Settings → Search Quality → Lexical provider**, choose **Built-in** (`builtin`, the default), **qmd** (`qmd`, with built-in fallback), or **Built-in + qmd** (`hybrid`). The last option fuses both text rankings and deduplicates passages. When both contribute, they share the same total lexical weight in `combined` search instead of doubling it. Or merge these keys into `config.json`:
 
    ```json
-   { "lexicalProvider": "qmd", "qmdCandidateLimit": 30 }
+   { "lexicalProvider": "hybrid", "qmdCandidateLimit": 30 }
    ```
 
    `qmdCandidateLimit` accepts integers from 1 to 30. It caps the number of qmd passages considered per query before the usual ranking and token budget. Restart long-running `docify mcp` stdio processes after changing their configuration file.
 3. Run **Prepare** (or `docify prepare SOURCE`) for each source you want to search with qmd. Even unchanged sources need this once to build the additional index. Until all selected generations have a usable qmd index, a search uses the built-in ranker for its whole scope and reports a warning. A failed qmd build is logged; it does not replace an unchanged generation or prevent changed documents from activating with built-in search. If an index is damaged, use `docify prepare SOURCE --force` to rebuild it.
 
-Set `lexicalProvider` back to `builtin` to switch back without preparing anything. The qmd indexes are read-only during search and follow the lifetime of their snapshots, including full-store backup and pruning.
+Switching between `qmd` and `hybrid` reuses existing qmd indexes. Set `lexicalProvider` back to `builtin` to switch back without preparing anything. The qmd indexes are read-only during search and follow the lifetime of their snapshots, including full-store backup and pruning.
+
+Before downgrading to a build that does not recognize `hybrid`, select `builtin` or `qmd` while the current build is still running. When restoring a backup saved with `hybrid` into an older build with the same store schema, use `docify import BACKUP --keep-config` to keep that installation's supported settings.
+
+The lexical provider does not change embedding settings. Prepare automatically generates missing document vectors with the configured Docify embedding provider and reuses compatible vectors. `combined` and `vector` embed the query with that provider; `lexical` and `graph` do not. Selecting qmd never runs qmd's embedding pipeline and does not download any of its models.
 
 ## Downloading a source as Markdown
 
