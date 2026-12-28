@@ -387,6 +387,8 @@ Docify can use [qmd](https://github.com/tobi/qmd/tree/v2.9.0) for local BM25 ran
 
 Switching between `qmd` and `hybrid` reuses existing qmd indexes. Set `lexicalProvider` back to `builtin` to switch back without preparing anything. The qmd indexes are read-only during search and follow the lifetime of their snapshots, including full-store backup and pruning.
 
+Before downgrading to a build that does not recognize `hybrid`, select `builtin` or `qmd` while the current build is still running. When restoring a backup saved with `hybrid` into an older build with the same store schema, use `docify import BACKUP --keep-config` to keep that installation's supported settings.
+
 The lexical provider does not change embedding settings. Prepare automatically generates missing document vectors with the configured Docify embedding provider and reuses compatible vectors. `combined` and `vector` embed the query with that provider; `lexical` and `graph` do not. Selecting qmd never runs qmd's embedding pipeline and does not download any of its models.
 
 ## Downloading a source as Markdown

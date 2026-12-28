@@ -393,7 +393,7 @@ function vectorRank(docify: Docify, qv: Float32Array, gens: number[]) {
 
 // Seeds are nodes named in the query plus nodes grounded in the best lexical/vector passages.
 // One hop along extracted relations adds passages for related concepts on other pages.
-function graphRank(docify: Docify, query: string, gens: number[], seedPassages: number[]) {
+function graphRank(docify: Docify, query: string, gens: number[], seedPassages: number[], rankedSeeds: ReadonlySet<number>) {
   if (!gens.length) return [];
   const { words, symbols } = queryTerms(query);
   const nodes = docify.db
@@ -441,7 +441,7 @@ function graphRank(docify: Docify, query: string, gens: number[], seedPassages: 
   for (const [k, s] of nodeScore) {
     const [g, n] = k.split("\0") as [string, string];
     for (const p of groundStmt.all(Number(g), n)) {
-      if (seedPassages.includes(p.passage_rowid)) continue;
+      if (rankedSeeds.has(p.passage_rowid)) continue;
       passageScore.set(p.passage_rowid, (passageScore.get(p.passage_rowid) ?? 0) + s);
     }
   }
@@ -629,11 +629,17 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   if (qmdHits?.length) lexicalLists.push(["qmd", qmdHits]);
   const vec = qv ? vectorRank(docify, qv, vectorGens) : [];
-  const seedPassages = mode === "combined" ? [...new Set([...lexicalLists.map(([, hits]) => hits), vec].flatMap((hits) => hits.slice(0, 3).map((r) => r.rowid)))] : [];
-  const gr = mode === "graph" || (mode === "combined" && graphWeight > 0) ? graphRank(docify, query, graphGens, seedPassages) : [];
-  timings.rankMs = Math.round(performance.now() - tr);
   // Split the existing lexical weight so turning on two lists doesn't double it against vectors.
   const lexicalWeight = (mode === "combined" ? Math.max(0, docify.config.lexicalWeight) : 1) / Math.max(1, lexicalLists.length);
+  let gr: ReturnType<typeof graphRank> = [];
+  if (mode === "graph" || (mode === "combined" && graphWeight > 0)) {
+    const textSeeds = lexicalLists.flatMap(([, hits]) => hits.slice(0, 3).map((r) => r.rowid));
+    const vectorSeeds = vec.slice(0, 3).map((r) => r.rowid);
+    const seeds = new Set([...textSeeds, ...vectorSeeds]);
+    // Zero-weight text hits can seed the graph but will not appear in fusion on their own.
+    gr = graphRank(docify, query, graphGens, [...seeds], lexicalWeight > 0 ? seeds : new Set(vectorSeeds));
+  }
+  timings.rankMs = Math.round(performance.now() - tr);
   const lists: [string, ReturnType<typeof lexicalRank>, number][] = [
     ...lexicalLists.map(([name, list]): [string, typeof list, number] => [name, list, lexicalWeight]),
     ["vector", vec, 1],
@@ -690,7 +696,10 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
     return terms.length ? terms.filter(Boolean).length / terms.length : 0;
   };
   const bestVec = ranked.vec[0]?.score ?? 0;
-  const bestCoverage = Math.max(0, ...[...ranked.passages.values()].slice(0, 10).map((p) => coverage(p.heading_path + " " + p.text)));
+  const bestCoverage = Math.max(0, ...ranked.order.slice(0, 10).map(([rowid]) => {
+    const p = ranked.passages.get(rowid);
+    return p ? coverage(p.heading_path + " " + p.text) : 0;
+  }));
   const graphSeeded = mode === "graph" && ranked.gr.length > 0;
   const missingSymbol = snapshot.missingSymbol;
   let tier: "strong" | "weak" | "none" = "none";
