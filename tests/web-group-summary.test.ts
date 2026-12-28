@@ -32,12 +32,14 @@ function activate(d: Docify, id: string, marker: string) {
 async function setup() {
   const prompts: { role: string; content: string }[][] = [];
   let status = 200;
+  let redirect: string | undefined;
   let duringRequest: (() => void | Promise<void>) | undefined;
   const provider = Bun.serve({ port: 0, async fetch(req) {
     expect(new URL(req.url).pathname).toBe("/v1/chat/completions");
     const body = await req.json() as { messages: { role: string; content: string }[] };
     prompts.push(body.messages);
     await duringRequest?.();
+    if (redirect) return new Response(null, { status: 307, headers: { Location: redirect } });
     return Response.json({ choices: [{ message: { content: "Runtime configuration and interface design." } }] }, { status });
   } });
   process.env.DOCIFY_GROUP_SUMMARY_URL = provider.url.origin;
@@ -63,7 +65,7 @@ async function setup() {
     });
     return { status: response.status, data: await response.json() };
   }
-  return { d, add, call, prompts, fail: () => { status = 500; }, during: (fn?: typeof duringRequest) => { duringRequest = fn; } };
+  return { d, add, call, prompts, fail: () => { status = 500; }, during: (fn?: typeof duringRequest) => { duringRequest = fn; }, redirectTo: (url: string) => { redirect = url; } };
 }
 
 test("group overview is read-only and generation samples every prepared member without sending other sources or locators", async () => {
@@ -122,6 +124,59 @@ test("new active content and group changes invalidate a saved summary without re
   expect((await f.call(path)).status).toBe(404);
   expect((await f.call("/api/groups/alpha-only")).data.summary).toBeNull();
   expect(f.prompts).toHaveLength(4);
+});
+
+test("a current group summary is reused without contacting a newly configured model unless forced", async () => {
+  const f = await setup();
+  const saved = await f.call(summaryPath, "POST", {});
+  expect(saved.status).toBe(200);
+  f.d.config.graph!.model = "updated-model";
+  expect(await f.call(summaryPath, "POST", {})).toEqual(saved);
+  expect(f.prompts).toHaveLength(1);
+  expect((await f.call(summaryPath, "POST", { force: true })).data.summary.model).toBe("updated-model");
+  expect(f.prompts).toHaveLength(2);
+});
+
+test("a malformed derived cache does not hide a group and can be replaced", async () => {
+  const f = await setup();
+  f.d.db.run("INSERT INTO meta(key, value) VALUES ('group_summary:platform', '{')");
+  expect(await f.call(path)).toMatchObject({ status: 200, data: { name: "platform", preparedSourceCount: 2, summary: null } });
+  expect(f.prompts).toHaveLength(0);
+  expect(await f.call(summaryPath, "POST", { force: true })).toMatchObject({ status: 200, data: { summary: { model: "group-test" } } });
+  expect(f.prompts).toHaveLength(1);
+});
+
+test("a group summary never forwards its samples to a redirected provider", async () => {
+  const f = await setup();
+  const received: string[] = [];
+  const redirected = Bun.serve({ port: 0, async fetch(req) {
+    received.push(await req.text());
+    return Response.json({ choices: [{ message: { content: "Unexpected redirected summary." } }] });
+  } });
+  cleanup.push(() => redirected.stop(true));
+  f.redirectTo(redirected.url.href);
+  const response = await f.call(summaryPath, "POST", {});
+  expect(received).toEqual([]);
+  expect(response).toMatchObject({ status: 502, data: { code: "summary_failed" } });
+  expect(f.prompts).toHaveLength(1);
+  expect((await f.call(path)).data.summary).toBeNull();
+});
+
+test("source labels can be repaired through the API despite a malformed stored title", async () => {
+  const f = await setup();
+  expect((await f.call(summaryPath, "POST", {})).status).toBe(200);
+  f.d.db.run("UPDATE sources SET options = ? WHERE id = 'alpha'", [JSON.stringify({ title: 42, groups: ["platform", "alpha-only"] })]);
+  expect(await f.call("/api/sources/alpha", "PATCH", { title: "alpha docs" })).toMatchObject({ status: 200, data: { ok: true } });
+  expect((await f.call(path)).data.summary).toBeNull();
+});
+
+test("a source with malformed stored labels can still be removed through the API", async () => {
+  const f = await setup();
+  expect((await f.call(summaryPath, "POST", {})).status).toBe(200);
+  f.d.db.run("UPDATE sources SET options = ? WHERE id = 'alpha'", [JSON.stringify({ title: 42, groups: ["platform", 42] })]);
+  expect(await f.call("/api/sources/alpha", "DELETE", {})).toMatchObject({ status: 200, data: { ok: true } });
+  expect((await f.call(path)).data.summary).toBeNull();
+  expect(f.d.db.query("SELECT value FROM meta WHERE key = 'group_summary:platform'").get()).toBeNull();
 });
 
 test("a group change during generation rejects stale writes and releases operation guards", async () => {

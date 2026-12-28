@@ -4,7 +4,7 @@
   import ViewToolbar from "../components/ViewToolbar.svelte";
   import { Alert } from "../components/ui/alert/index.ts";
   import { Badge } from "../components/ui/badge/index.ts";
-  import { errorText } from "../lib/api.ts";
+  import { ApiError, errorText } from "../lib/api.ts";
   import { ago } from "../lib/format.ts";
   import { generateGroupSummary, loadGroupOverview, pendingGroupSummary, type GroupOverview } from "../lib/group-overview.ts";
   import { groupMembers } from "../lib/groups.ts";
@@ -23,8 +23,9 @@
   let generationStatus = $state("");
   let generating = $state(false);
   let loading = $state(true);
-  let retry = $state(0);
+  let refresh = $state(0);
   let mounted = true;
+  let readController: AbortController | undefined;
   const coverage = $derived(overview ? `${overview.preparedSourceCount} of ${overview.sources.length} sources prepared` : "");
   const liveMembers = $derived(groupMembers(sources.list ?? [], name));
   // Refetch when the live list changes coverage or membership, not on each prepare progress tick.
@@ -32,17 +33,27 @@
 
   $effect(() => {
     void membersKey;
-    void retry;
-    if (generating) return;
-    const controller = new AbortController();
+    void refresh;
+    const controller = readController = new AbortController();
     loading = true;
-    loadError = "";
     loadGroupOverview(name, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
-      .then((result) => { if (!controller.signal.aborted) overview = result; })
-      .catch((err) => { if (!controller.signal.aborted) loadError = errorText(err); })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        overview = result;
+        loadError = "";
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.code === "group_unknown") overview = null;
+        loadError = errorText(err);
+      })
       .finally(() => { if (!controller.signal.aborted) loading = false; });
     return () => controller.abort();
   });
+
+  function refreshIfIdle() {
+    if (!document.hidden && !loading) refresh += 1;
+  }
 
   async function watchGeneration(request: Promise<GroupOverview>) {
     generating = true;
@@ -52,29 +63,39 @@
       const result = await request;
       if (!mounted) return;
       overview = result;
+      loadError = "";
       generationStatus = "Group summary saved.";
     } catch (err) {
       if (!mounted) return;
       generationStatus = "";
       generationError = errorText(err);
     } finally {
-      if (mounted) generating = false;
+      if (mounted) {
+        // A read begun before the write settled must not overwrite its result.
+        readController?.abort();
+        generating = false;
+        refresh += 1;
+      }
     }
   }
 
   onMount(() => {
     const request = pendingGroupSummary(name);
     if (request && session.admin) void watchGeneration(request);
-    return () => { mounted = false; };
+    // The source feed does not carry summaries saved in other tabs.
+    const timer = setInterval(refreshIfIdle, 15_000);
+    return () => { mounted = false; clearInterval(timer); };
   });
 
   function generate() {
-    if (!session.admin || loading || loadError || generating || !overview?.preparedSourceCount) return;
+    if (!session.admin || loadError || generating || !overview?.preparedSourceCount) return;
     void watchGeneration(generateGroupSummary(name, !!overview.summary));
   }
 
   const statusOf = (value: string): RowStatus | null => Object.hasOwn(STATUS_LABEL, value) ? value as RowStatus : null;
 </script>
+
+<svelte:window onfocus={refreshIfIdle} />
 
 <ViewToolbar title="Source group">
   {#snippet trailing()}
@@ -96,10 +117,11 @@
 
     {#if loadError}
       <Alert tone="bad" title="Could not load the group overview">{loadError}</Alert>
-      <button type="button" class={buttonVariants({ variant: "outline" })} onclick={() => (retry += 1)}>Retry</button>
+      <button type="button" class={buttonVariants({ variant: "outline" })} onclick={() => (refresh += 1)}>Retry</button>
     {/if}
 
     {#if !overview}
+      {#if generationError}<Alert tone="bad" title="Could not generate the group summary">{generationError}</Alert>{/if}
       {#if generating}
         <p role="status" class="text-muted-foreground">{generationStatus}</p>
       {:else if loading}
@@ -132,7 +154,7 @@
                 type="button"
                 class={buttonVariants({ variant: "default" })}
                 aria-describedby={overview.preparedSourceCount ? "group-summary-provider" : "group-summary-coverage group-summary-provider"}
-                disabled={loading || !!loadError || generating || !overview.preparedSourceCount}
+                disabled={!!loadError || generating || !overview.preparedSourceCount}
                 onclick={generate}
               >
                 <Sparkles size={16} strokeWidth={1.75} aria-hidden="true" />{overview.summary ? "Regenerate summary" : "Generate summary"}

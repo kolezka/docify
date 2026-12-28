@@ -21,6 +21,15 @@ export interface GroupOverview {
   summary: GroupSummary | null;
 }
 
+function parseCachedSummary(value: string): (GroupSummary & { signature: string }) | null {
+  try { return JSON.parse(value); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // A derived cache can be replaced without repairing the underlying store.
+    return null;
+  }
+}
+
 function groupSnapshot(docify: Docify, name: string) {
   const members = docify.listSourceRows().flatMap((source) => {
     const { title, groups } = sourceLabels(source);
@@ -38,7 +47,7 @@ function groupSnapshot(docify: Docify, name: string) {
   ])));
   const prepared = members.flatMap(({ view, active }) => active ? [{ view, generation: active.id }] : []);
   const row = docify.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(groupSummaryKey(name));
-  const cached = row ? JSON.parse(row.value) as (GroupSummary & { signature: string }) | null : null;
+  const cached = row ? parseCachedSummary(row.value) : null;
   const summary = cached && cached.signature === signature && cached.version === GROUP_SUMMARY_VERSION &&
     typeof cached.text === "string" && cached.text.trim() && cached.text.length <= SUMMARY_MAX_CHARS &&
     typeof cached.model === "string" && typeof cached.generatedAt === "string"
@@ -86,7 +95,7 @@ export async function summarizeGroup(docify: Docify, name: string, options: { fo
   const provider = docify.config.graph;
   const snapshot = db.transaction(() => {
     const group = groupSnapshot(docify, canonical!);
-    if (!options.force && group.overview.summary && (!provider || group.overview.summary.model === provider.model)) {
+    if (!options.force && group.overview.summary) {
       return { ...group, input: null };
     }
     return { ...group, input: evidence(docify, group.prepared) };
@@ -96,7 +105,7 @@ export async function summarizeGroup(docify: Docify, name: string, options: { fo
   const text = await requestSummary(provider, `Group: ${canonical}\nPrepared sources represented: ${snapshot.prepared.length} of ${snapshot.overview.sources.length}`,
     snapshot.input,
     "Describe the group's overall purpose, shared themes, and complementary topics in 2 to 4 concise sentences. Consider every listed source sample. Do not invent coverage, claim the sample is exhaustive or describe unindexed sources as if they were read.",
-    { signal: options.signal });
+    { signal: options.signal, redirect: "error" });
   if (options.signal?.aborted) throw new DocifyError("cancelled", "summary request cancelled");
   if (docify.db !== db) throw new DocifyError("generation_changed", "store changed while summarizing; generate the group summary again");
   return db.transaction(() => {

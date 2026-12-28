@@ -82,7 +82,7 @@ export async function summarizeSource(docify: Docify, sourceId: string, options:
   return summary;
 }
 
-export async function requestSummary(provider: GraphProviderConfig, label: string, input: string, instruction: string, options: { signal?: AbortSignal; traceSource?: string }): Promise<string> {
+export async function requestSummary(provider: GraphProviderConfig, label: string, input: string, instruction: string, options: { signal?: AbortSignal; traceSource?: string; redirect?: RequestRedirect }): Promise<string> {
   let env: Record<string, string>;
   try { env = providerEnv(provider); }
   catch { throw new DocifyError("invalid_config", "summary provider credentials or base URL are not configured"); }
@@ -97,7 +97,7 @@ export async function requestSummary(provider: GraphProviderConfig, label: strin
   let response: Response;
   try {
     response = await fetch(`${env.OPENAI_BASE_URL!.replace(/\/$/, "")}/chat/completions`, {
-      method: "POST", signal,
+      method: "POST", signal, redirect: options.redirect,
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.OPENAI_API_KEY}` },
       body: JSON.stringify({ model: provider.model, max_tokens: 500, messages }),
     });

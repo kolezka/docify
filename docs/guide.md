@@ -252,7 +252,7 @@ In the web UI, set both in the New Source sheet or under Name and groups on a so
 
 An administrator can choose **Generate summary** in a group overview. Like a collection summary, it uses the configured OpenAI-compatible `graph` provider. The request sends a bounded sample of indexed text from every prepared member (at most 40 prepared sources). It excludes unprepared sources, and the page shows how many are prepared. With no prepared sources, or more than 40, generation is refused rather than silently skipping members. The group summary is stored locally, included in store backups and read as plain text. A change to membership, a member title, or an active generation makes the old summary unavailable until regenerated. A failed regeneration does not replace a still-current summary. Unlike collection summaries, group prompts and responses are not exported to Opik.
 
-Approved members can view group details and the saved summary. The REST read is `GET /api/groups/{name}`. Generation requires an administrator and an explicit `POST /api/groups/{name}/summary` with `{}` (reuse the saved summary when current) or `{"force":true}` (regenerate). Opening the page or reading a group is local and never calls the provider.
+Approved members can view group details and the saved summary. The REST read is `GET /api/groups/{name}`. Generation requires an administrator and an explicit `POST /api/groups/{name}/summary` with `{}` (reuse the saved summary when current, even if the configured model changed) or `{"force":true}` (regenerate). Opening the page or reading a group is local and never calls the provider. Group generation does not follow redirects; configure the provider's final endpoint.
 
 ### Choose a crawler
 

@@ -28,6 +28,15 @@ async function fixture(admin: boolean, handle: Handler) {
   const script = [...assets].find(([path]) => path.endsWith(".js"))![1];
   const requests: string[] = [];
   const unexpected: string[] = [];
+  const intervals = new Map<ReturnType<Window["setInterval"]>, () => void>();
+  const setInterval = win.setInterval.bind(win);
+  const clearInterval = win.clearInterval.bind(win);
+  win.setInterval = (callback, delay, ...args) => {
+    const timer = setInterval(callback, delay, ...args);
+    intervals.set(timer, () => callback(...args));
+    return timer;
+  };
+  win.clearInterval = (timer) => { if (timer != null) intervals.delete(timer); clearInterval(timer); };
   win.fetch = (async (path: string, request: RequestInit) => {
     requests.push(path);
     if (path === "/api/session") return Response.json(admin ? { accounts: false, user: null } : {
@@ -39,16 +48,22 @@ async function fixture(admin: boolean, handle: Handler) {
     unexpected.push(path);
     return Response.json({ code: "fixture_error", error: `Unexpected request ${path}` }, { status: 500 });
   }) as unknown as typeof win.fetch;
+  let live: { onmessage?: (event: { data: string }) => void } | undefined;
   (win as unknown as { WebSocket: unknown }).WebSocket = class {
+    onmessage?: (event: { data: string }) => void;
+    constructor() { live = this; }
     close() {}
   };
   win.document.body.innerHTML = '<div id="app"></div>';
   win.eval(await script.body.text());
 
-  const until = async (label: string, predicate: () => boolean) => {
-    const deadline = Date.now() + 3000;
+  const observe = async (predicate: () => boolean, timeout = 1000) => {
+    const deadline = Date.now() + timeout;
     while (!predicate() && Date.now() < deadline) await Bun.sleep(10);
-    if (!predicate()) throw new Error(`Timed out waiting for ${label}`);
+    return predicate();
+  };
+  const until = async (label: string, predicate: () => boolean) => {
+    if (!await observe(predicate, 3000)) throw new Error(`Timed out waiting for ${label}`);
   };
   const text = (value: string) => win.document.body.textContent.includes(value);
   const find = (label: string, selector = "button") => [...win.document.querySelectorAll<HTMLElement>(selector)].find((el) => el.textContent.trim() === label);
@@ -64,7 +79,11 @@ async function fixture(admin: boolean, handle: Handler) {
     selectGroup();
     await until(`the ${name} page`, () => win.document.querySelector("main h2")?.textContent === name);
   };
-  return { win, until, text, find, trigger, openMenu, selectGroup, openGroup, requests, unexpected };
+  const poll = () => { for (const tick of intervals.values()) tick(); };
+  const replaceLiveSources = (upserts: typeof rows) => live!.onmessage!({
+    data: JSON.stringify({ type: "sources", reset: true, upserts, removed: [] }),
+  });
+  return { win, observe, until, text, find, trigger, openMenu, selectGroup, openGroup, requests, unexpected, poll, replaceLiveSources };
 }
 
 test("members can open a group independently of disclosure, navigate its sources, and search only the group", async () => {
@@ -210,5 +229,120 @@ test("a failed group read is distinct from an empty summary and can be retried",
     await f.until("the recovered group overview", () => f.text("No group summary yet."));
     expect(f.text("The group was not found.")).toBe(false);
     expect(reads).toBe(2);
+  } finally { await f.win.happyDOM.close(); }
+}, 25000);
+
+test("an open member overview picks up another tab's saved summary without source changes", async () => {
+  let saved: GroupOverview["summary"] = null;
+  const f = await fixture(false, (path, request) => {
+    expect(path).toBe("/api/groups/tooling");
+    expect(request.method).toBe("GET");
+    return Response.json(group("tooling", saved));
+  });
+  try {
+    await f.openGroup("tooling");
+    await f.until("the initially empty summary", () => f.text("No group summary yet."));
+
+    saved = summary("Saved by an administrator in another tab.");
+    let hidden = true;
+    Object.defineProperty(f.win.document, "hidden", { get: () => hidden });
+    const readsBeforePolling = f.requests.filter((path) => path === "/api/groups/tooling").length;
+    f.poll();
+    await Bun.sleep(0);
+    expect(f.requests.filter((path) => path === "/api/groups/tooling")).toHaveLength(readsBeforePolling);
+
+    hidden = false;
+    f.poll();
+    expect(await f.observe(() => f.text(saved!.text))).toBe(true);
+    expect(f.text("No group summary yet.")).toBe(false);
+    expect(f.requests.filter((path) => path === "/api/sources")).toHaveLength(1);
+
+    saved = summary("Edited while this tab was away.");
+    f.win.dispatchEvent(new f.win.Event("focus"));
+    await f.until("the summary after returning to the tab", () => f.text(saved!.text));
+
+    f.win.document.querySelector<HTMLButtonElement>('[aria-labelledby="group-sources-title"] button')!.click();
+    await f.until("the source page after leaving the overview", () => !f.win.document.querySelector("#group-sources-title"));
+    const reads = f.requests.filter((path) => path === "/api/groups/tooling").length;
+    f.poll();
+    f.win.dispatchEvent(new f.win.Event("focus"));
+    await Bun.sleep(0);
+    expect(f.requests.filter((path) => path === "/api/groups/tooling")).toHaveLength(reads);
+    expect(f.unexpected).toEqual([]);
+  } finally { await f.win.happyDOM.close(); }
+}, 25000);
+
+test("reopening a regenerating group shows its saved summary and members before the write settles", async () => {
+  const write = Promise.withResolvers<Response>();
+  const staleRead = Promise.withResolvers<Response>();
+  let hasWrite = false;
+  let pauseRead = false;
+  let staleSignal: AbortSignal | null | undefined;
+  let saved = summary("The saved platform summary before regeneration.");
+  const f = await fixture(true, (path, request) => {
+    if (path === "/api/groups/drafts") return Response.json(group("drafts"));
+    if (path === "/api/groups/platform/summary") {
+      expect(request.method).toBe("POST");
+      expect(JSON.parse(String(request.body))).toEqual({ force: true });
+      hasWrite = true;
+      return write.promise;
+    }
+    expect(path).toBe("/api/groups/platform");
+    if (pauseRead) {
+      pauseRead = false;
+      staleSignal = request.signal;
+      return staleRead.promise;
+    }
+    return Response.json(group("platform", saved));
+  });
+  try {
+    await f.openGroup("platform");
+    await f.until("the initial saved summary", () => f.text(saved.text));
+    f.find("Regenerate summary")!.click();
+    await f.until("the pending regeneration", () => hasWrite && f.text("Generating group summary…"));
+    await f.openGroup("drafts");
+    await f.openGroup("platform");
+
+    expect(await f.observe(() => f.text(saved.text))).toBe(true);
+    expect(f.win.document.querySelector('[aria-labelledby="group-sources-title"]')?.textContent).toContain("handbook@unknown");
+    expect(f.text("Generating group summary…")).toBe(true);
+    expect((f.find("Regenerate summary") as HTMLButtonElement).disabled).toBe(true);
+
+    pauseRead = true;
+    f.poll();
+    await f.until("a read begun before the write settles", () => !!staleSignal);
+    const outdated = saved;
+    saved = summary("The newly saved platform summary.");
+    write.resolve(Response.json(group("platform", saved)));
+    await f.until("the new platform summary", () => f.text(saved.text));
+    expect(staleSignal?.aborted).toBe(true);
+    staleRead.resolve(Response.json(group("platform", outdated)));
+    await Bun.sleep(0);
+    expect(f.text(saved.text)).toBe(true);
+    expect(f.text(outdated.text)).toBe(false);
+    expect(f.requests.filter((path) => path === "/api/groups/platform/summary")).toHaveLength(1);
+  } finally { await f.win.happyDOM.close(); }
+}, 25000);
+
+test("a live group_unknown response removes a deleted group's saved summary and members", async () => {
+  const saved = summary("A saved summary for a group that will be deleted.");
+  let deleted = false;
+  const f = await fixture(false, (path) => {
+    expect(path).toBe("/api/groups/tooling");
+    return deleted
+      ? Response.json({ code: "group_unknown", error: "The group was deleted." }, { status: 404 })
+      : Response.json(group("tooling", saved));
+  });
+  try {
+    await f.openGroup("tooling");
+    await f.until("the saved summary and member list", () => f.text(saved.text) && !!f.win.document.querySelector("#group-sources-title"));
+
+    deleted = true;
+    f.replaceLiveSources(rows.map((row) => ({ ...row, groups: row.groups.filter((name) => name !== "tooling") })));
+    await f.until("the remote deletion error", () => f.text("The group was deleted."));
+    expect(f.text(saved.text)).toBe(false);
+    expect(f.win.document.querySelector("#group-sources-title")).toBeNull();
+    expect(f.find("Search this group")).toBeUndefined();
+    expect(f.find("Retry")).toBeDefined();
   } finally { await f.win.happyDOM.close(); }
 }, 25000);
