@@ -6,6 +6,7 @@
   import Account from "./views/Account.svelte";
   import AddSourceSheet from "./views/AddSourceSheet.svelte";
   import Graph from "./views/Graph.svelte";
+  import GroupPage from "./views/GroupPage.svelte";
   import Logs from "./views/Logs.svelte";
   import Search from "./views/Search.svelte";
   import Settings from "./views/Settings.svelte";
@@ -44,6 +45,10 @@
         </main>
         {#if nav.shown === "source"}
           <main class="flex min-h-0 flex-1 flex-col"><SourcePage /></main>
+        {:else if nav.shown === "group" && nav.groupName}
+          {#key nav.groupName}
+            <main class="flex min-h-0 flex-1 flex-col"><GroupPage name={nav.groupName} /></main>
+          {/key}
         {:else if nav.shown === "graph"}
           <main class="flex min-h-0 flex-1 flex-col"><Graph /></main>
         {:else if nav.shown === "logs"}

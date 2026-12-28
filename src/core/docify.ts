@@ -296,6 +296,7 @@ const LIBRARY_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,40}$/;
 // Group names share no namespace with source ids: no "@", so "bun@1" can never be a group.
 export const GROUP_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/;
+export const groupSummaryKey = (name: string) => `group_summary:${name}`;
 export const MAX_TITLE_LENGTH = 120;
 export const MAX_SOURCE_GROUPS = 20;
 
@@ -671,6 +672,13 @@ export class Docify {
         if (groups.length) options.groups = groups;
         else delete options.groups;
       }
+      const before = sourceLabels(source);
+      const after = sourceLabels({ id, options: JSON.stringify(options) });
+      for (const name of new Set([...before.groups, ...after.groups])) {
+        if (before.title !== after.title || before.groups.includes(name) !== after.groups.includes(name)) {
+          this.db.run("DELETE FROM meta WHERE key = ?", [groupSummaryKey(name)]);
+        }
+      }
       this.db.run("UPDATE sources SET options = ? WHERE id = ?", [JSON.stringify(options), id]);
       return this.requireSource(id);
     }).immediate();
@@ -723,6 +731,7 @@ export class Docify {
     this.db.transaction(() => {
       for (const g of gens) this.deleteGenerationRows(g.id);
       this.db.run("DELETE FROM generations WHERE source_id = ?", [id]);
+      for (const name of sourceLabels(src).groups) this.db.run("DELETE FROM meta WHERE key = ?", [groupSummaryKey(name)]);
       this.db.run("DELETE FROM sources WHERE id = ?", [id]);
     })();
     rmSync(join(this.config.home, "snapshots", id), { recursive: true, force: true });

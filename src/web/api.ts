@@ -11,6 +11,7 @@ import { ConfigError, describeConfig } from "../core/config.ts";
 import { discoverSources, open, outline, read, scope, search, searchMany, sources, renderScope, type SourceInfo, type ScopeResult } from "../core/search.ts";
 import { graphView } from "../core/graph-view.ts";
 import { grepHosted } from "../core/grep-hosted.ts";
+import { getGroupOverview, MAX_GROUP_SUMMARY_SOURCES, summarizeGroup } from "../core/group-summary.ts";
 import { summarizeSource } from "../core/summary.ts";
 import { exportStore, importStore } from "../core/backup.ts";
 import { exportSourceMarkdown } from "../core/source-export.ts";
@@ -111,6 +112,7 @@ export function createApi(deps: ApiDeps) {
   const { docify, project, sourceRoots } = deps;
   const running = new Map<string, AbortController>();
   const workers = new Map<string, Promise<void>>();
+  const groupSummaries = new Map<string, { controller: AbortController; result: ReturnType<typeof summarizeGroup> }>();
   // Cancelled prepares whose saved crawl goes once the child has settled and released the lease.
   const discardAfter = new Set<string>();
   // The options each running prepare was started with; a graph-only retry is never pausable.
@@ -507,6 +509,7 @@ export function createApi(deps: ApiDeps) {
     },
     (c) => {
       const patch = valid(c, "json", s.ConfigPatch);
+      if (groupSummaries.size) throw new DocifyError("busy", "cannot change settings while summarizing a group");
       for (const id of running.keys()) if (!workers.has(id)) throw new DocifyError("busy", `cannot change settings while summarizing ${id}`);
       docify.saveConfig(patch);
       return json(describeConfig(docify.config));
@@ -531,6 +534,29 @@ export function createApi(deps: ApiDeps) {
     () => json(docify.listGroups()),
   );
   const groupName = (c: Context) => valid(c, "param", s.GroupParam).name;
+  member(
+    { method: "get", path: "/api/groups/{name}", tags: ["Sources"], summary: "Read a source group", description: "Lists members and any current saved summary without contacting the model provider.", request: { params: s.GroupParam }, responses: { 200: s.json(s.GroupOverview, "The source group"), ...s.errors(400, 404) } },
+    (c) => json(getGroupOverview(docify, groupName(c))),
+  );
+  add(
+    {
+      method: "post", path: "/api/groups/{name}/summary", tags: ["Operations"], summary: "Generate the group summary",
+      description: `Sends a bounded sample from every prepared member to the configured OpenAI-compatible graph provider, up to ${MAX_GROUP_SUMMARY_SOURCES} prepared sources. Unprepared sources are not included. Returns the current saved summary unless force is set.`,
+      request: { params: s.GroupParam, body: s.jsonBody(s.SummaryBody) },
+      responses: { 200: s.json(s.GroupOverview, "The group with its saved summary"), ...s.errors(400, 404, 409, 415, 502) },
+    },
+    async (c) => {
+      const [name] = validateGroups([groupName(c)]);
+      const { force } = valid(c, "json", s.SummaryBody);
+      if (groupSummaries.has(name!)) throw new DocifyError("busy", `group ${name} is already being summarized`);
+      const controller = new AbortController();
+      deps.noTimeout(c.req.raw);
+      const result = summarizeGroup(docify, name!, { force, signal: AbortSignal.any([controller.signal, c.req.raw.signal]) });
+      groupSummaries.set(name!, { controller, result });
+      try { return json(await result); }
+      finally { groupSummaries.delete(name!); }
+    },
+  );
   const membersOf = (name: string) => {
     const group = docify.listGroups().find((g) => g.name === name.trim().toLowerCase());
     if (!group) throw new DocifyError("group_unknown", `no source is in group ${name}`);
@@ -1168,7 +1194,7 @@ export function createApi(deps: ApiDeps) {
         const real = existsSync(path) ? realpathSync(path) : resolve(path);
         if (!withinSourceRoots(real, sourceRoots)) throw new DocifyError("invalid_input", `the backup has a local source outside DOCIFY_SOURCE_ROOTS: ${path}`);
       };
-      if (running.size || queue.length) throw new DocifyError("busy", "wait for running and queued source operations before importing");
+      if (running.size || queue.length || groupSummaries.size) throw new DocifyError("busy", "wait for running and queued operations before importing");
       importing = true;
       try {
         return json(await importStore(docify, data, { force: q.force === "1", keepConfig: q.keepConfig === "1", checkLocalSource }));
@@ -1185,7 +1211,8 @@ export function createApi(deps: ApiDeps) {
       discardAfter.delete(id);
       running.get(id)?.abort();
     }
-    return Promise.allSettled(workers.values());
+    for (const job of groupSummaries.values()) job.controller.abort();
+    return Promise.allSettled([...workers.values(), ...Array.from(groupSummaries.values(), (job) => job.result)]);
   } });
 }
 

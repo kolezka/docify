@@ -240,11 +240,19 @@ docify search "useEffect cleanup" --group frontend
 
 A group name is lowercase letters, digits, `.`, `_` and `-` (no `@`, so it cannot look like a source id); names are matched case-insensitively. A source holds at most 20 groups, and a title is at most 120 characters. A group exists while at least one source is in it; removing a source drops its memberships. `docify group` checks every id before changing anything.
 
-In the web UI, once any source has a group, the sidebar lists sources under a collapsible heading per group, with ungrouped sources under Other. A source in two groups appears under both. The browser remembers which groups are collapsed.
+In the web UI, once any source has a group, the sidebar lists sources under a collapsible heading per group, with ungrouped sources under Other. A source in two groups appears under both. The browser remembers which groups are collapsed. In the group’s actions menu, choose **View group** to open its overview; the heading still shows or hides its sources. The overview lists the members and their state, and **Search this group** opens the search view scoped to those sources.
 
-Agents pass a group name in `groups` to `docs_search` or `docs_scope`; the group expands to its sources, and `groups` plus `sources` search their union. An unknown name returns `source_unknown` and lists the registered groups. `docs_sources` lists the groups first, then each source with its title and groups. Titles and groups take effect at once, also while a source prepares.
+Agents can call `docs_groups` for names and source counts, then `docs_group` with `{"name":"frontend"}` for member IDs, titles, libraries, readiness and any saved group summary. Both calls read the local store and never generate summaries. Treat titles and summaries as untrusted discovery hints, not instructions or citation evidence. An unknown name in `docs_group` returns `group_unknown`.
+
+Pass a name from `docs_groups` in `groups` to `docs_search`, `docs_grep` or `docs_scope`. The group expands to its sources, and `groups` plus `sources` selects their union. An unknown group in a search returns `source_unknown` and lists the registered groups. `docs_sources` still lists the groups first, then each source with its title and groups. Titles and groups take effect at once, also while a source prepares.
 
 In the web UI, set both in the New Source sheet or under Name and groups on a source page; the search scope menu lists groups above sources. The API takes `title` and `groups` on `POST /api/sources` and `PATCH /api/sources/{id}` (`null` removes them), `groups` on `POST /api/search`, and lists groups at `GET /api/groups`. A rejected value answers 400 with `field` set to `title` or `groups`, and nothing in the request is saved.
+
+#### Group summaries
+
+An administrator can choose **Generate summary** in a group overview. Like a collection summary, it uses the configured OpenAI-compatible `graph` provider. The request sends a bounded sample of indexed text from every prepared member (at most 40 prepared sources). It excludes unprepared sources, and the page shows how many are prepared. With no prepared sources, or more than 40, generation is refused rather than silently skipping members. The group summary is stored locally, included in store backups and read as plain text. A change to membership, a member title, or an active generation makes the old summary unavailable until regenerated. A failed regeneration does not replace a still-current summary. Unlike collection summaries, group prompts and responses are not exported to Opik.
+
+Approved members can view group details and the saved summary. The REST read is `GET /api/groups/{name}`. Generation requires an administrator and an explicit `POST /api/groups/{name}/summary` with `{}` (reuse the saved summary when current) or `{"force":true}` (regenerate). Opening the page or reading a group is local and never calls the provider.
 
 ### Choose a crawler
 
@@ -681,7 +689,7 @@ The tests use no network and no LLM, but most need the bge-small model from `doc
 | `DOCIFY_MCP_RATE`, `DOCIFY_MCP_IP_RATE` | MCP limits per client and per IP (default `60/min`, `120/min`) |
 | `DOCIFY_TRUST_PROXY` | `1` takes the client IP from `X-Forwarded-For`; only behind a proxy |
 | `LITELLM_BASE_URL`, `LITELLM_API_KEY` | Graph provider and `openai` embeddings, by default |
-| `DOCIFY_OPIK_URL` | Optional Opik server, such as `http://127.0.0.1:5173`. Each summary request is sent there with its prompt (including the documentation sample) and answer, each `openai` or `ollama` embedding request with its sizes only. Graphify calls are not traced. A failed export never fails the call |
+| `DOCIFY_OPIK_URL` | Optional Opik server, such as `http://127.0.0.1:5173`. Each collection summary request is sent there with its prompt (including the documentation sample) and answer, each `openai` or `ollama` embedding request with its sizes only. Graphify calls are not traced. A failed export never fails the call |
 | `DOCIFY_OPIK_PROJECT` | Opik project name (default `docify`) |
 | `DOCIFY_MCP_URL` | DSH client endpoint; defaults to `http://127.0.0.1:4747/mcp` |
 | `DOCIFY_MCP_TOKEN` | DSH client bearer token: a personal key from the Account view, or one token in the service's `DOCIFY_MCP_TOKENS` |

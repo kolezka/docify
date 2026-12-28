@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight, ChevronsUpDown, CircleUser, Copy, Download, Ellipsis, Link2, ListFilter, LogOut, Logs, Network, Pause, Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Tag, Trash2, Users, X } from "@lucide/svelte";
+  import { ChevronDown, ChevronRight, ChevronsUpDown, CircleUser, Copy, Download, Ellipsis, Folder, Link2, ListFilter, LogOut, Logs, Network, Pause, Pencil, Plus, RefreshCw, RotateCcw, Search, Settings, Tag, Trash2, Users, X } from "@lucide/svelte";
   import * as DropdownMenu from "./ui/dropdown-menu/index.ts";
   import { Segmented } from "./ui/tabs/index.ts";
   import { Switch } from "./ui/switch/index.ts";
@@ -60,6 +60,7 @@
   });
   const sections = $derived(viewSections(rows, view.groupBy, view.showOnce));
   const selectedId = $derived(nav.shown === "source" ? nav.sourceId : null);
+  const selectedGroup = $derived(nav.shown === "group" ? nav.groupName : null);
   // Sections the selected source is listed in; the clicked one is the selection, the rest are twins.
   const selectedSection = $derived.by(() => {
     if (!selectedId) return null;
@@ -144,6 +145,10 @@
       const r = to ? await renameGroup(from, to) : await removeGroup(from);
       toast.show(to ? `Renamed ${from} to ${r.name}` : `Removed group ${from}; ${r.sources.length} ${r.sources.length === 1 ? "source" : "sources"} kept`);
       if (to && collapsed.has(from)) toggle(to);
+      if (selectedGroup === from) {
+        if (to) nav.openGroup(r.name);
+        else nav.go("search");
+      }
     } catch (err) {
       toast.show(errorText(err), "bad");
     }
@@ -200,24 +205,28 @@
   {@const failed = retryable(rows, group).length}
   <DropdownMenu.Root>
     <DropdownMenu.Trigger
-      class={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), "text-muted-foreground opacity-0 group-hover/hdr:opacity-100 hover:bg-background focus-visible:opacity-100 data-[state=open]:opacity-100")}
+      class={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }), "hover:bg-background", group === selectedGroup ? "text-accent-foreground" : "text-muted-foreground")}
+      aria-current={group === selectedGroup ? "page" : undefined}
       aria-label={`Actions for group ${group}`}><Ellipsis size={16} strokeWidth={1.75} /></DropdownMenu.Trigger
     >
     <DropdownMenu.Content align="start" class="w-[260px]">
       <DropdownMenu.Label>Group {group} · {members.length} {members.length === 1 ? "source" : "sources"}</DropdownMenu.Label>
-      <DropdownMenu.Item onSelect={() => ((groupRun = { group, failedOnly: false }), (groupRunOpen = true))}><RefreshCw size={16} strokeWidth={1.75} class="text-muted-foreground" />Update group</DropdownMenu.Item>
-      <DropdownMenu.Item disabled={!failed} onSelect={() => ((groupRun = { group, failedOnly: true }), (groupRunOpen = true))}
-        ><RotateCcw size={16} strokeWidth={1.75} class="text-muted-foreground" />{failed ? `Retry failed (${failed})` : "Retry failed"}</DropdownMenu.Item
-      >
+      <DropdownMenu.Item onSelect={() => nav.openGroup(group)}><Folder size={16} strokeWidth={1.75} class="text-muted-foreground" />View group</DropdownMenu.Item>
       <DropdownMenu.Item onSelect={() => nav.searchScope(`group:${group}`)}><Search size={16} strokeWidth={1.75} class="text-muted-foreground" />Search this group</DropdownMenu.Item>
-      <DropdownMenu.Separator />
-      <DropdownMenu.Item class="py-1.5" onSelect={() => copy(`groups: ["${group}"]`)}>
-        <Copy size={16} strokeWidth={1.75} class="text-muted-foreground" />
-        <span class="flex-1"><span class="block">Copy group name for agents</span><code class="block font-mono text-[12px] text-muted-foreground">docs_search(&#123; query, groups: ["{group}"] &#125;)</code></span>
-      </DropdownMenu.Item>
-      <DropdownMenu.Item onSelect={() => askRename(group)}><Pencil size={16} strokeWidth={1.75} class="text-muted-foreground" />Rename group…</DropdownMenu.Item>
-      <DropdownMenu.Separator />
-      <DropdownMenu.Item danger onSelect={() => ((removingGroup = group), (removeGroupOpen = true))}><Tag size={16} strokeWidth={1.75} />Remove group…</DropdownMenu.Item>
+      {#if session.admin}
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item onSelect={() => ((groupRun = { group, failedOnly: false }), (groupRunOpen = true))}><RefreshCw size={16} strokeWidth={1.75} class="text-muted-foreground" />Update group</DropdownMenu.Item>
+        <DropdownMenu.Item disabled={!failed} onSelect={() => ((groupRun = { group, failedOnly: true }), (groupRunOpen = true))}
+          ><RotateCcw size={16} strokeWidth={1.75} class="text-muted-foreground" />{failed ? `Retry failed (${failed})` : "Retry failed"}</DropdownMenu.Item
+        >
+        <DropdownMenu.Item class="py-1.5" onSelect={() => copy(`groups: ["${group}"]`)}>
+          <Copy size={16} strokeWidth={1.75} class="text-muted-foreground" />
+          <span class="flex-1"><span class="block">Copy group name for agents</span><code class="block font-mono text-[12px] text-muted-foreground">docs_search(&#123; query, groups: ["{group}"] &#125;)</code></span>
+        </DropdownMenu.Item>
+        <DropdownMenu.Item onSelect={() => askRename(group)}><Pencil size={16} strokeWidth={1.75} class="text-muted-foreground" />Rename group…</DropdownMenu.Item>
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item danger onSelect={() => ((removingGroup = group), (removeGroupOpen = true))}><Tag size={16} strokeWidth={1.75} />Remove group…</DropdownMenu.Item>
+      {/if}
     </DropdownMenu.Content>
   </DropdownMenu.Root>
 {/snippet}
@@ -279,10 +288,11 @@
   {:else}
     {@const open = !collapsed.has(sec.key)}
     {@const sum = sec.group ? groupSummary(groupMembers(rows, sec.group)) : null}
-    <div class="group/hdr relative mt-1 flex h-7 items-center">
+    {@const active = !!sec.group && sec.group === selectedGroup}
+    <div class={cn("mt-1 flex h-7 items-center rounded-md", active && "bg-accent text-accent-foreground")}>
       <button
         type="button"
-        class={cn("flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-muted-foreground hover:bg-muted", sec.group && session.admin && "pr-9")}
+        class={cn("flex h-7 min-w-0 flex-1 items-center gap-1 rounded-md px-2 text-[12px] font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring", active ? "hover:bg-accent" : "text-muted-foreground hover:bg-muted")}
         aria-expanded={open}
         data-group={sec.key}
         onclick={() => toggle(sec.key)}
@@ -296,7 +306,7 @@
         </span>
         <span class="font-mono">{sec.total}</span>
       </button>
-      {#if sec.group && session.admin}<div class="absolute inset-y-0 right-1 flex items-center">{@render groupMenu(sec.group)}</div>{/if}
+      {#if sec.group}<div class="mr-1 flex items-center">{@render groupMenu(sec.group)}</div>{/if}
     </div>
     {#if open}
       <ul class="flex flex-col gap-0.5">

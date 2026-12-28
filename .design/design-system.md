@@ -9,6 +9,7 @@ Chosen 2026-12-13 by the owner from draft `search/hig-split` v2. Every later scr
 - The current selection stays highlighted in every pane that leads to the detail (`--accent` background, `--accent-foreground` text). HIG `p_dd84cc19905e24622983`.
 - Inspector holds options and metadata for what the content shows; it can be hidden from the toolbar and with a shortcut.
 - Sidebar: app mark + version, views with ⌥1–6 hints, Sources with disclosure groups and counts, + New source, footer with avatar, login, role and an account menu (Account, Appearance Light/Dark/System, Sign out).
+- A source group's disclosure still expands its rows. Its visible actions menu has **View group** for all approved users; the selected heading stays highlighted while the group overview is open. The overview keeps the existing split view, lists every member as a navigable source row, and shows prepared coverage plus **Search this group**. The summary card keeps a saved description visible during regeneration, labels progress and errors in place, and tells administrators what is sent to the configured provider before they choose to generate. HIG: split views and selection (apple@unknown `p_9d911e3c627cbfe9c7c0`, `p_dd84cc19905e24622983`), action labels (`p_86f7f7a9d65633cc4ba3`), progress (`p_c4a54ef95d2b87db657c`).
 
 ## Components (shadcn-svelte)
 
