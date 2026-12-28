@@ -31,8 +31,11 @@ RUN groupadd --gid 10001 docify \
 WORKDIR /app
 
 COPY package.json bun.lock tsconfig.json ./
-ARG DOCIFY_INSTALL_QMD=false
-RUN if [ "$DOCIFY_INSTALL_QMD" = "true" ]; then bun install --frozen-lockfile; else bun install --frozen-lockfile --production; fi
+ARG DOCIFY_INSTALL_QMD=true
+# Install production-native packages first (including Sharp). qmd uses only FTS,
+# so its optional llama.cpp platform binaries do not belong in the image.
+RUN bun install --frozen-lockfile --production \
+ && if [ "$DOCIFY_INSTALL_QMD" = "true" ]; then bun install --frozen-lockfile --omit optional; fi
 
 COPY src ./src
 COPY tools/graphify ./tools/graphify

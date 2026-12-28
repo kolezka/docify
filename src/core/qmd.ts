@@ -43,6 +43,10 @@ export function hasQmdIndex(snapshot: string): boolean {
   return existsSync(join(snapshot, INDEX));
 }
 
+export function publishQmdIndex(stagingSnapshot: string, activeSnapshot: string): void {
+  renameSync(join(stagingSnapshot, INDEX), join(activeSnapshot, INDEX));
+}
+
 export async function buildQmdIndex(home: string, snapshot: string, generation: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   // The SDK's file scan and SQLite export are synchronous; keep the prepare lease and cancellation responsive.
@@ -65,7 +69,7 @@ export async function writeQmdIndex(snapshot: string, passages: Iterable<{ id: s
       if (!PASSAGE_ID.test(p.id)) throw new Error("invalid passage ID");
       // Start with a synthetic heading so qmd does not interpret passage text as front matter.
       const heading = (JSON.parse(p.heading_path) as string[]).join(" > ").replace(/\s+/gu, " ").trim();
-      await Bun.write(join(corpus, `${p.id}.md`), `# ${heading}\n\n${p.text}`);
+      await Bun.write(join(corpus, `${p.id}.md`), `# ${heading}\n\n${p.text}`, { createPath: false });
       count++;
     }
     const dbPath = join(dir, INDEX);

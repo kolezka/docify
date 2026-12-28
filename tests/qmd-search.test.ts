@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { read, search, searchMany } from "../src/core/search.ts";
-import { hasQmdIndex } from "../src/core/qmd.ts";
+import { hasQmdIndex, writeQmdIndex } from "../src/core/qmd.ts";
 import { fakeGraph, newDocify, tempDir, writeDocs } from "./helpers.ts";
+import { chain, fakeSite, SITE } from "./helpers/crawl-site.ts";
 
 test("hybrid keeps both text rankings, deduplicates results and leaves embedding behavior unchanged", async () => {
   const home = tempDir();
@@ -24,8 +25,7 @@ test("hybrid keeps both text rankings, deduplicates results and leaves embedding
     expect(fallback.warnings.join(" ")).toContain("qmd index unavailable");
 
     const updated = await docify.prepare(source.id);
-    expect(updated).toMatchObject({ status: "activated", stats: { embedReused: 2 } });
-    expect(updated.generationId).not.toBe(original.generationId);
+    expect(updated).toMatchObject({ status: "unchanged", generationId: original.generationId });
     expect(hasQmdIndex(join(home, "snapshots", source.id, String(updated.generationId)))).toBe(true);
     const hybrid = await search(docify, q);
     expect(hybrid.hits.map((hit) => [hit.citation.document, hit.via])).toEqual([
@@ -149,8 +149,7 @@ test("qmd opt-in builds a read-only index, scopes hits, and can roll back withou
       expect(during.hits[0]?.via).toContain("lexical#1");
       expect(during.searched).toEqual([{ source: source.id, generation: original.generationId }]);
     } });
-    expect(updated.status).toBe("activated");
-    expect(updated.generationId).not.toBe(original.generationId);
+    expect(updated).toMatchObject({ status: "unchanged", generationId: original.generationId });
     const dir = join(home, "snapshots", source.id, String(updated.generationId));
     expect(hasQmdIndex(dir)).toBe(true);
     expect((await docify.prepare(source.id)).status).toBe("unchanged");
@@ -171,7 +170,7 @@ test("qmd opt-in builds a read-only index, scopes hits, and can roll back withou
 
     expect((await search(docify, { ...q, query: "bun install --production" })).hits[0]?.via).toContain("qmd#1");
     expect((await search(docify, { ...q, query: "How do I upgrade the quartz beacon?" })).hits[0]?.via).toContain("lexical#1");
-    expect(await docify.prepare(other.id)).toMatchObject({ status: "activated" });
+    expect(await docify.prepare(other.id)).toMatchObject({ status: "unchanged" });
     const acrossSources = await search(docify, { ...q, version: undefined, query: "quartz" });
     expect(acrossSources.hits[0]?.via).toContain("qmd#1");
     expect(acrossSources.hits[0]?.citation.source).toBe(source.id);
@@ -205,10 +204,11 @@ test("failed or cancelled qmd backfill preserves the live generation and its cit
 
     // Block the index rename after a real qmd build, without changing the existing snapshot.
     const failed = await docify.prepare(source.id, { onPhase: (phase, generation) => {
-      if (phase === "qmd") mkdirSync(join(home, "snapshots", source.id, String(generation), "qmd-2.9.0.sqlite"));
+      if (phase === "qmd") mkdirSync(join(home, "snapshots", source.id, String(generation), "qmd-2.9.0.sqlite"), { recursive: true });
     } });
     expect(failed).toMatchObject({ status: "unchanged", generationId: original.generationId });
     expect(read(docify, hit.id).status).toBe("ok");
+    expect((await search(docify, q)).warnings.join(" ")).toContain("qmd index unavailable");
     expect(readdirSync(join(home, "snapshots", source.id))).toEqual([String(original.generationId)]);
 
     const cancel = new AbortController();
@@ -217,10 +217,99 @@ test("failed or cancelled qmd backfill preserves the live generation and its cit
     } })).rejects.toMatchObject({ code: "cancelled" });
     expect((await search(docify, q)).searched).toEqual([{ source: source.id, generation: original.generationId }]);
     expect(readdirSync(join(home, "snapshots", source.id))).toEqual([String(original.generationId)]);
-    expect(await docify.prepare(source.id)).toMatchObject({ status: "activated" });
+    expect(await docify.prepare(source.id)).toMatchObject({ status: "unchanged", generationId: original.generationId });
     expect((await search(docify, q)).hits[0]?.via).toContain("qmd#1");
   } finally {
     docify.close();
     for (const dir of [home, docs]) rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("backfilling qmd without graph extraction preserves the active graph and citations", async () => {
+  const home = tempDir();
+  const docs = tempDir();
+  const docify = newDocify(home, { graph: { backend: "ollama", model: "fake", timeoutSeconds: 60 } });
+  try {
+    writeDocs(docs, { "beacon.md": "# Guide\n\n## Quartz beacon\n\nThe quartz beacon guides ships safely.\n" });
+    const source = docify.addSource({ kind: "local", library: "beacon", locator: docs });
+    const original = await docify.prepare(source.id, { graphRunner: fakeGraph });
+    const q = { query: "quartz beacon", library: "beacon" };
+    const graph = await search(docify, { ...q, mode: "graph" });
+    expect(graph.status).toBe("ok");
+    const lexical = await search(docify, { ...q, mode: "lexical" });
+    const hit = lexical.hits[0]!;
+    docify.saveConfig({ lexicalProvider: "hybrid" });
+    const backfill = await docify.prepare(source.id, { graph: false });
+    expect((await search(docify, { ...q, mode: "graph" })).hits).toEqual(graph.hits);
+    expect(backfill).toMatchObject({ status: "unchanged", generationId: original.generationId });
+    expect(read(docify, hit.id).status).toBe("ok");
+    expect((await search(docify, { ...q, mode: "lexical" })).hits[0]?.via).toEqual(["lexical#1", "qmd#1"]);
+  } finally {
+    docify.close();
+    for (const dir of [home, docs]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test.each(["before the worker starts", "before the worker result is published"] as const)("an interrupted qmd backfill cannot clear the next prepare's crawl (%s)", async (when) => {
+  const home = tempDir();
+  const docify = newDocify(home, { graph: null });
+  const resume = Promise.withResolvers<void>();
+  let successor: ReturnType<typeof docify.prepare> | undefined;
+  try {
+    const source = docify.addSource({ kind: "url", library: "beacon", locator: SITE, crawlProvider: "builtin" });
+    const { fetcher } = fakeSite(chain(1));
+    const original = await docify.prepare(source.id, { fetcher });
+    const activeSnapshot = join(home, "snapshots", source.id, String(original.generationId));
+    docify.saveConfig({ lexicalProvider: "hybrid" });
+    const held = Promise.withResolvers<void>();
+    const takeOver = async () => {
+      docify.db.run("UPDATE sources SET lock_at = ? WHERE id = ?", [new Date(0).toISOString(), source.id]);
+      successor = docify.prepare(source.id, { fetcher, force: true, restart: true, onPhase: async (nextPhase) => {
+        if (nextPhase !== "normalize") return;
+        held.resolve();
+        await resume.promise;
+      } });
+      await Promise.race([held.promise, successor]);
+    };
+    const gatedSpawn = new Proxy(Bun.spawn, { apply(spawn, receiver, args) {
+      const child = Reflect.apply(spawn, receiver, args) as ReturnType<typeof Bun.spawn>;
+      const exited = child.exited.then(async (status) => {
+        await takeOver();
+        return status;
+      });
+      return Object.defineProperty(child, "exited", { value: exited });
+    } });
+    const worker = when === "before the worker result is published" ? spyOn(Bun, "spawn").mockImplementationOnce(gatedSpawn) : undefined;
+    try {
+      await expect(docify.prepare(source.id, { fetcher, onPhase: async (phase) => {
+        if (phase === "qmd" && when === "before the worker starts") await takeOver();
+      } })).rejects.toMatchObject({ code: "interrupted" });
+    } finally {
+      worker?.mockRestore();
+    }
+    expect(hasQmdIndex(activeSnapshot)).toBe(false);
+    expect(docify.savedCrawl(source.id)).toMatchObject({ held: true });
+    expect(docify.getSource(source.id)?.lock_pid).toBe(process.pid);
+    resume.resolve();
+    expect(await successor).toMatchObject({ status: "activated" });
+  } finally {
+    resume.resolve();
+    await Promise.allSettled(successor ? [successor] : []);
+    docify.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a qmd worker cannot recreate its recovered staging directory", async () => {
+  const staging = tempDir();
+  try {
+    function* passages() {
+      rmSync(staging, { recursive: true });
+      yield { id: "p_00000000000000000001", heading_path: '["Quartz"]', text: "Quartz beacon" };
+    }
+    await expect(writeQmdIndex(staging, passages())).rejects.toMatchObject({ code: "ENOENT" });
+    expect(existsSync(staging)).toBe(false);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+});
