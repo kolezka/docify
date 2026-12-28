@@ -6,6 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "devDependencies": {
+    "@tobilu/qmd": "2.9.0",
     "@types/bun": "latest",
     "happy-dom": "^21.0.4"
   },

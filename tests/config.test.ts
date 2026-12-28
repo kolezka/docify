@@ -30,6 +30,17 @@ function rejects(fn: () => unknown, field: string, pattern: RegExp) {
   expect((caught as ConfigError).message).toMatch(pattern);
 }
 
+test("qmd settings default to built-in search and are validated in the API and config file", () => {
+  const home = tempDir();
+  expect(loadConfig(home)).toMatchObject({ lexicalProvider: "builtin", qmdCandidateLimit: 30 });
+  expect(saveConfig(home, { lexicalProvider: "qmd", qmdCandidateLimit: 7 })).toMatchObject({ lexicalProvider: "qmd", qmdCandidateLimit: 7 });
+  expect(loadConfig(home)).toMatchObject({ lexicalProvider: "qmd", qmdCandidateLimit: 7 });
+  rejects(() => validateConfigPatch({ lexicalProvider: "remote" }), "lexicalProvider", /builtin or qmd/);
+  rejects(() => validateConfigPatch({ qmdCandidateLimit: 31 }), "qmdCandidateLimit", /between 1 and 30/);
+  writeFileSync(join(home, "config.json"), '{"qmdCandidateLimit": 1.5}');
+  rejects(() => loadConfig(home), "qmdCandidateLimit", /whole number/);
+});
+
 test("paths that run or load code cannot be changed through the settings API", () => {
   rejects(() => validateConfigPatch({ graphifyBin: "/tmp/evil" }), "graphifyBin", /cannot be changed from the web UI.*DOCIFY_GRAPHIFY_BIN/);
   rejects(() => validateConfigPatch({ modelsDir: "/tmp/models" }), "modelsDir", /DOCIFY_MODELS_DIR/);

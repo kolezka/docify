@@ -31,7 +31,8 @@ RUN groupadd --gid 10001 docify \
 WORKDIR /app
 
 COPY package.json bun.lock tsconfig.json ./
-RUN bun install --frozen-lockfile --production
+ARG DOCIFY_INSTALL_QMD=false
+RUN if [ "$DOCIFY_INSTALL_QMD" = "true" ]; then bun install --frozen-lockfile; else bun install --frozen-lockfile --production; fi
 
 COPY src ./src
 COPY tools/graphify ./tools/graphify

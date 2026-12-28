@@ -20,6 +20,7 @@ import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } fro
 import type { DocKind } from "./normalize.ts";
 import { extractSymbols } from "./symbols.ts";
 import { LogStore } from "./logs.ts";
+import { buildQmdIndex, hasQmdIndex, loadQmdSearch } from "./qmd.ts";
 import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
 import { recordingFetcher, SavedEntryWriteError } from "./crawl-record.ts";
 
@@ -1057,7 +1058,7 @@ export class Docify {
       const graphWanted = graphEnabled && raw.some((d) => inGraph(d.path));
       // As the user wrote them: RegExp.source escapes slashes.
       const graphIgnorePatterns = validateIgnorePatterns(sourceOpts.graphIgnore ?? [], "graphIgnore");
-      if (
+      const unchanged = (
         !opts.force &&
         active?.snapshot_hash === snapshotHash &&
         (JSON.parse(active.stats) as { pipeline?: number }).pipeline === PIPELINE_VERSION &&
@@ -1066,14 +1067,17 @@ export class Docify {
         // The same documents with another graphIgnore list need a new graph.
         (!graphEnabled || JSON.stringify((JSON.parse(active.stats) as { graphIgnore?: string[] }).graphIgnore ?? []) === JSON.stringify(graphIgnorePatterns)) &&
         active.embedding_model === embeddingIdentity(this.config)
-      ) {
-        this.db.transaction(() => {
-          this.db.run("DELETE FROM generations WHERE id = ?", [genId]);
-        })();
-        if (crawling) this.dropSavedCrawl(sourceId);
-        this.releaseLock(sourceId);
-        this.logs.append(sourceId, `Unchanged: serving generation ${active.id}`);
-        return { sourceId, generationId: active.id, status: "unchanged", stats: JSON.parse(active.stats) };
+      ) ? active : null;
+      if (unchanged) {
+        if (this.config.lexicalProvider !== "qmd" || hasQmdIndex(join(this.config.home, "snapshots", sourceId, String(unchanged.id)))) {
+          return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
+        }
+        try {
+          await loadQmdSearch();
+        } catch {
+          this.logs.append(sourceId, "The optional qmd runtime is unavailable; using built-in search.", "system", "warn");
+          return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
+        }
       }
 
       await checkpoint("normalize", `${raw.length} documents`);
@@ -1164,15 +1168,24 @@ export class Docify {
       this.checkCounts(genId, passageCount);
 
       const base = { pipeline: PIPELINE_VERSION, collector: provider, documents: raw.length, passages: passageCount, embedMs, embedReused, artifacts: artifacts.map((a) => a.kind) };
-      // From here on only the graph can fail, so a failure keeps the indexed snapshot for a graph-only retry.
+      // The normalized snapshot and embeddings are ready for a graph-only retry.
       if (graphWanted) resume = { downloadedAt, snapshotHash, embedding: embeddingIdentity(this.config), dims: this.config.embeddingDims, base };
-      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled, savedCrawl: crawling });
+      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled, savedCrawl: crawling, unchanged });
     } catch (err) {
       this.failGeneration(sourceId, genId, snapshotDir, err, opts, resume, crawling);
       throw err;
     }
-    this.afterActivation(sourceId, genId);
+    if (result.status === "activated") this.afterActivation(sourceId, genId);
     return result;
+  }
+
+  private finishUnchanged(active: GenerationRow, staging: number, snapshot: string, savedCrawl: boolean): PrepareResult {
+    this.db.run("DELETE FROM generations WHERE id = ?", [staging]);
+    rmSync(snapshot, { recursive: true, force: true });
+    if (savedCrawl) this.dropSavedCrawl(active.source_id);
+    this.releaseLock(active.source_id);
+    this.logs.append(active.source_id, `Unchanged: serving generation ${active.id}`);
+    return { sourceId: active.source_id, generationId: active.id, status: "unchanged", stats: JSON.parse(active.stats) };
   }
 
   // Graph, validation and activation: the shared tail of a full prepare and a graph-only retry.
@@ -1189,6 +1202,7 @@ export class Docify {
     graphEnabled: boolean;
     // Only a full prepare of a URL source owns a saved crawl; a graph-only retry leaves it alone.
     savedCrawl: boolean;
+    unchanged?: GenerationRow | null;
   }): Promise<PrepareResult> {
     const { sourceId, genId, snapshotDir, opts } = c;
     const sourceOpts = JSON.parse(this.requireSource(sourceId).options) as { graphIgnore?: string[] };
@@ -1231,6 +1245,18 @@ export class Docify {
     this.checkCounts(genId, c.base.passages);
     if (graphStatus !== "skipped" && !(graphStats.groundedNodes as number)) {
       throw new DocifyError("invalid_generation", "graph extraction produced no nodes grounded in passages");
+    }
+    if (this.config.lexicalProvider === "qmd") {
+      await c.checkpoint("qmd");
+      try {
+        await buildQmdIndex(this.config.home, snapshotDir, genId, opts.signal);
+      } catch {
+        if (opts.signal?.aborted) throw new DocifyError("cancelled", "preparation cancelled");
+        this.logs.append(sourceId, "Could not build the optional qmd index. Check the compatible qmd installation and prepare again; built-in search is still available.", "system", "warn");
+        if (c.unchanged) return this.finishUnchanged(c.unchanged, genId, snapshotDir, c.savedCrawl);
+      }
+    } else if (c.unchanged) {
+      return this.finishUnchanged(c.unchanged, genId, snapshotDir, c.savedCrawl);
     }
     const stats = { ...c.base, ...graphStats, ...(c.graphEnabled && graphIgnorePatterns.length ? { graphIgnore: graphIgnorePatterns, graphIgnored } : {}) };
     // Index files sit in the snapshot, so they are backed up and pruned with their generation.
