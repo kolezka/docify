@@ -62,6 +62,9 @@ services:
       # Optional Graphify/LiteLLM endpoint; empty values are dropped by the entrypoint.
       LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
       LITELLM_API_KEY: ${LITELLM_API_KEY:-}
+      # Optional Opik server that receives a trace per summary and embedding request; empty is off.
+      DOCIFY_OPIK_URL: ${DOCIFY_OPIK_URL:-}
+      DOCIFY_OPIK_PROJECT: ${DOCIFY_OPIK_PROJECT:-}
     volumes:
       - ${DOCIFY_DATA_DIR:-/data/docify}:/data
       # Local repos, read-only, registered as /sources/<repo>. Only Markdown and HTML are indexed.
