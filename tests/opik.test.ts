@@ -21,6 +21,9 @@ const opik = Bun.serve({ port: 0, async fetch(req) {
 const provider = Bun.serve({ port: 0, async fetch(req) {
   const body = await req.json() as any;
   if (providerStatus !== 200) return new Response("boom", { status: providerStatus });
+  if (new URL(req.url).pathname === "/api/embed") {
+    return Response.json({ embeddings: body.input.map(() => [1, 2, 3, 4]), prompt_eval_count: 9 });
+  }
   if (new URL(req.url).pathname.endsWith("/embeddings")) {
     return Response.json({ data: body.input.map((_: string, index: number) => ({ index, embedding: [1, 2, 3, 4] })), usage: { prompt_tokens: 7, total_tokens: 7 } });
   }
@@ -42,6 +45,7 @@ const embedConfig = () => ({
   ...loadConfig(home), embeddingProvider: "openai" as const, embeddingBaseUrlEnv: PROVIDER_URL, embeddingApiKeyEnv: PROVIDER_KEY,
   embeddingModel: "fake-embed", embeddingDims: 4, embeddingQueryPrefix: "",
 });
+const ollamaConfig = () => ({ ...embedConfig(), embeddingProvider: "ollama" as const, embeddingUrl: provider.url.origin });
 const spanOf = (i = 0) => exports[i]!.body.resourceSpans[0].scopeSpans[0].spans[0];
 const attrs = (list: any[]) => Object.fromEntries(list.map((a) => [a.key, a.value.stringValue ?? Number(a.value.intValue)]));
 
@@ -55,6 +59,22 @@ test("an embedding request sends its sizes and tokens, never the text or the key
   expect(BigInt(spanOf().endTimeUnixNano) >= BigInt(spanOf().startTimeUnixNano)).toBe(true);
   expect(exports[0]!.raw).not.toContain("private question");
   expect(exports[0]!.raw).not.toContain(KEY);
+});
+
+test("an ollama embedding request sends its sizes and tokens, never the text", async () => {
+  await embedTexts(ollamaConfig(), ["private question"]);
+  await flushTraces();
+  expect(exports).toHaveLength(1);
+  expect(attrs(spanOf().attributes)).toMatchObject({ "gen_ai.request.model": "fake-embed", "gen_ai.usage.input_tokens": 9, "gen_ai.prompt": '{"texts":1,"characters":16}' });
+  expect(exports[0]!.raw).not.toContain("private question");
+});
+
+test("a failed ollama call is traced without the server's reply", async () => {
+  providerStatus = 500;
+  await expect(embedTexts(ollamaConfig(), ["x"])).rejects.toThrow("HTTP 500: boom");
+  await flushTraces();
+  expect(spanOf().status).toEqual({ code: 2, message: "HTTP 500" });
+  expect(exports[0]!.raw).not.toContain("boom");
 });
 
 test("a summary sends its prompt, answer and tokens", async () => {

@@ -44,7 +44,25 @@ export async function loadEmbedder(config: DocifyConfig, allowDownload = false):
 
 class PayloadTooLarge extends Error {}
 
-async function ollamaPost(config: DocifyConfig, texts: string[], signal?: AbortSignal): Promise<number[][]> {
+type EmbeddingReply = { vectors: number[][]; usage?: ModelResult["usage"] };
+
+// Only sizes are traced: batches hold whole documents, queries are private, and an error body can echo either.
+async function traced(config: DocifyConfig, texts: string[], signal: AbortSignal | undefined, request: () => Promise<EmbeddingReply>): Promise<number[][]> {
+  const endTrace = traceModelCall({
+    operation: "embeddings", model: config.embeddingModel,
+    input: { texts: texts.length, characters: texts.reduce((n, t) => n + t.length, 0) },
+  });
+  try {
+    const { vectors, usage } = await request();
+    endTrace({ output: { vectors: vectors.length }, usage });
+    return vectors;
+  } catch (err) {
+    endTrace({ error: err instanceof PayloadTooLarge ? "payload too large" : signal?.aborted ? "cancelled" : (String(err).match(/HTTP \d+/)?.[0] ?? "request failed") });
+    throw err;
+  }
+}
+
+async function ollamaRequest(config: DocifyConfig, texts: string[], signal?: AbortSignal): Promise<EmbeddingReply> {
   let res: Response;
   try {
     res = await fetch(`${config.embeddingUrl.replace(/\/$/, "")}/api/embed`, {
@@ -66,7 +84,8 @@ async function ollamaPost(config: DocifyConfig, texts: string[], signal?: AbortS
     );
   }
   if (!res.ok) throw new Error(`Ollama /api/embed returned HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  return ((await res.json()) as { embeddings: number[][] }).embeddings;
+  const reply = (await res.json()) as { embeddings: number[][]; prompt_eval_count?: number };
+  return { vectors: reply.embeddings, usage: { prompt_tokens: reply.prompt_eval_count } };
 }
 
 function openaiEndpoint(config: DocifyConfig) {
@@ -78,26 +97,9 @@ function openaiEndpoint(config: DocifyConfig) {
   return { url: `${root.endsWith("/v1") ? root : `${root}/v1`}/embeddings`, key };
 }
 
-// Only sizes are traced: batches hold whole documents, queries are private, and an error body can echo either.
-async function openaiPost(config: DocifyConfig, texts: string[], signal?: AbortSignal): Promise<number[][]> {
-  const endpoint = openaiEndpoint(config);
-  const endTrace = traceModelCall({
-    operation: "embeddings", model: config.embeddingModel,
-    input: { texts: texts.length, characters: texts.reduce((n, t) => n + t.length, 0) },
-  });
-  try {
-    const { vectors, usage } = await openaiRequest(config, endpoint, texts, signal);
-    endTrace({ output: { vectors: vectors.length }, usage });
-    return vectors;
-  } catch (err) {
-    endTrace({ error: err instanceof PayloadTooLarge ? "payload too large" : signal?.aborted ? "cancelled" : (String(err).match(/HTTP \d+/)?.[0] ?? "request failed") });
-    throw err;
-  }
-}
-
 async function openaiRequest(
   config: DocifyConfig, { url, key }: { url: string; key: string }, texts: string[], signal?: AbortSignal,
-): Promise<{ vectors: number[][]; usage?: ModelResult["usage"] }> {
+): Promise<EmbeddingReply> {
   const timeout = AbortSignal.timeout(config.embeddingTimeoutSeconds * 1000);
   let res: Response;
   try {
@@ -159,7 +161,10 @@ export async function embedTexts(config: DocifyConfig, texts: string[], prefix =
   if (config.embeddingProvider !== "transformers") {
     // A remote server pays a round trip per request, so it gets bigger batches.
     const size = config.embeddingProvider === "openai" ? 64 : 16;
-    const post = config.embeddingProvider === "openai" ? (t: string[]) => openaiPost(config, t, signal) : (t: string[]) => ollamaPost(config, t, signal);
+    const post = (t: string[]) => {
+      const endpoint = config.embeddingProvider === "openai" ? openaiEndpoint(config) : null;
+      return traced(config, t, signal, () => (endpoint ? openaiRequest(config, endpoint, t, signal) : ollamaRequest(config, t, signal)));
+    };
     for (let i = 0; i < texts.length; i += size) {
       const batch = texts.slice(i, i + size).map((t) => (prefix + t).slice(0, SERVER_MAX_CHARS));
       for (const v of await embedSplitting(post, batch)) {
