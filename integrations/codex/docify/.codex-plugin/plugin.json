@@ -1,13 +1,13 @@
 {
   "name": "docify",
   "version": "0.7.0",
-  "description": "Search locally prepared documentation with cited, token-bounded excerpts. Queries run offline.",
+  "description": "Explore documentation groups and search locally prepared docs with cited, token-bounded excerpts.",
   "license": "UNLICENSED",
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Docify",
-    "shortDescription": "Cited local documentation search for API and version questions",
+    "shortDescription": "Cited local documentation search by source or group",
     "category": "Developer Tools",
     "capabilities": [
       "Read"

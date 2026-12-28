@@ -507,6 +507,8 @@ The tools appear as `mcp__docify__docs_search` and so on. If the service or toke
 
 The Codex plugin starts `docify mcp`, so `docify` must be on PATH. Its `--require <version>` check refuses an older executable; update it with `bun link` in a current checkout. The Claude Code plugin and the DeepSeek Harness adapter use HTTP: they get the server's project pins and do not check its version, so keep the service current. All three integrations ship a skill that tells the agent when to search and how to read statuses.
 
+The clients discover `docs_groups` and `docs_group` from the connected MCP server; there is no separate tool list or plugin option to update. With a current server, use them to list groups, inspect their members and read saved descriptions, then scope `docs_search`, `docs_grep` or `docs_scope` with `groups`. If an older server lacks the group tools, the skill falls back to exact member IDs from `docs_sources` and does not broaden the search. No plugin can generate a group description through MCP; an administrator does that from the Docify group view.
+
 ## Versions and releases
 
 For a release on GitHub, open **Actions > Release > Run workflow**, select **main**, choose **patch**, **minor** or **major**, and run it. The workflow checks types and release tests, calls the shared release script, verifies the bumped versions, then atomically pushes the commit to `main` and the new annotated `vX.Y.Z` tag. Other branches are skipped; releases run one at a time. If `main` moves during the run, the push fails without publishing either ref. Branch protection must allow the workflow's `GITHUB_TOKEN` to push; the workflow does not bypass protection. It does not publish packages or create a GitHub Release.

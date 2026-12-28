@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "docify",
-    "description": "Search locally prepared documentation with cited, token-bounded excerpts. Queries run offline."
+    "description": "Explore documentation groups and search prepared docs with cited, token-bounded excerpts."
   }
 }

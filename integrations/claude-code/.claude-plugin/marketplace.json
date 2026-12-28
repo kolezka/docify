@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "docify",
-      "description": "Search locally prepared documentation with cited, token-bounded excerpts",
+      "description": "Explore documentation groups and search prepared docs with cited excerpts",
       "source": "./docify",
       "category": "documentation"
     }

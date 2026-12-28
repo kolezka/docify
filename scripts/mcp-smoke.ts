@@ -22,15 +22,46 @@ const text = async (name: string, args: Record<string, unknown>) => {
 };
 try {
   writeFileSync(join(home, "config.json"), JSON.stringify(embed.config));
-  const src = d.addSource({ library: "bun", version: "1.4.3", kind: "local", locator: corpus });
+  const groupName = "runtime";
+  const title = "Bun runtime docs";
+  const src = d.addSource({ library: "bun", version: "1.4.3", kind: "local", locator: corpus, title, groups: [groupName] });
+  const outside = d.addSource({ library: "python", version: "3.13", kind: "local", locator: join(corpus, "../python-3.13") });
   await d.prepare(src.id, { graph: false });
+  await d.prepare(outside.id, { graph: false });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(import.meta.dir, "../src/cli.ts"), "mcp"], env: { PATH: process.env.PATH ?? "", DOCIFY_HOME: home, DOCIFY_PROJECT: home }, stderr: "inherit" });
   await client.connect(transport);
   const tools = (await client.listTools()).tools.map(t => t.name);
   console.log("tools:", tools.join(", "));
-  assert(tools.includes("docs_grep"));
+  for (const name of ["docs_grep", "docs_groups", "docs_group"]) assert(tools.includes(name), `tool not discovered: ${name}`);
+
+  const groups = await text("docs_groups", {});
+  const group = /^  ([a-z0-9._-]+): 1 source$/m.exec(groups)?.[1];
+  assert.equal(group, groupName, groups);
+  const detail = await text("docs_group", { name: group });
+  const members = /^Members:\n<<<doc (\S+)\n([\s\S]+?)\n>>>doc \1$/m.exec(detail)?.[2];
+  assert(members, detail);
+  assert.deepEqual(members.split("\n").map(row => JSON.parse(row)), [{ id: src.id, title, library: "bun", state: "ready" }]);
+
+  const scope = await text("docs_scope", { groups: [group] });
+  assert.match(scope, /^status: ok$/m);
+  assert.deepEqual([...scope.matchAll(/^selected: (\S+)/gm)].map(([, id]) => id), [src.id], scope);
+  assert((await text("docs_scope", {})).includes(`selected: ${outside.id} `), "outside source must be searchable without a group");
+  const wal = { query: "WAL sidecar files", mode: "lexical", max_tokens: 1000 };
+  const scoped = await text("docs_search", { ...wal, groups: [group] });
+  assert.match(scoped, /^status: ok\b/m);
+  const scopedId = /^\[\d+\] bun@1\.4\.3 \| sqlite\.mdx .*WAL sidecar file cleanup \| .* \| id (p_[0-9a-f]{20})$/m.exec(scoped)?.[1];
+  assert(scopedId, scoped);
+  const scopedPassage = await text("docs_read", { id: scopedId, max_tokens: 500 });
+  assert.match(scopedPassage, /^status: ok\b/m);
+  assert.match(scopedPassage, /WAL sidecar file cleanup/);
+  // The same query would find the prepared Bun passage if an unknown group fell back to global search.
+  const unknown = await text("docs_search", { ...wal, groups: ["missing-group"] });
+  assert.match(unknown, /^status: source_unknown\b/m);
+  assert.doesNotMatch(unknown, /\| id p_[0-9a-f]{20}/);
+  console.log(`Verified docs_groups → docs_group → docs_scope → docs_search → docs_read: ${group}, ${src.id}, ${scopedId}; unknown group did not search globally`);
+
   const sources = await text("docs_sources", { query: "bun" });
-  const source = /^(\S+) \[ready\]/m.exec(sources)?.[1];
+  const source = /^(\S+) ".+" \[ready\]/m.exec(sources)?.[1];
   assert.equal(source, src.id, sources);
   const search = await text("docs_search", { query: Bun.argv[2] ?? "WAL sidecar files", sources: [source], mode: "lexical", max_tokens: 1000 });
   const id = /id (p_[0-9a-f]{20})/.exec(search)?.[1];
