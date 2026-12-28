@@ -571,7 +571,14 @@
                 {/each}
                 <div class="grid gap-1 px-4 py-3 text-[13px] sm:grid-cols-[9rem_1fr] sm:gap-4">
                   <dt class="font-medium">Embeddings</dt>
-                  <dd class="text-muted-foreground">Prepare creates missing document embeddings with the provider in Embeddings settings, regardless of the option above. Combined and Vector search also embed the query; Lexical and Graph do not. Docify does not use qmd’s embedding models.</dd>
+                  <dd class="text-muted-foreground">Combined search with qmd reuses Docify’s embedding provider and stored vectors. Choose Ollama in Embeddings to reuse a server on your host. Lexical and Graph search do not embed the query.</dd>
+                </div>
+                <div class="grid gap-1 px-4 py-3 text-[13px] sm:grid-cols-[9rem_1fr] sm:gap-4">
+                  <dt class="font-medium">Host reranker</dt>
+                  <dd class="text-muted-foreground">
+                    <strong class="font-medium text-foreground">{desc.environment.some((e) => e.name === "DOCIFY_QMD_RERANK_URL" && e.set) ? "Configured" : "Not configured"}.</strong>
+                    Set <code>DOCIFY_QMD_RERANK_URL</code> on the server to send Combined search queries and top passages to your TEI reranker. If it is unavailable, Docify keeps its original ranking. No qmd models are loaded.
+                  </dd>
                 </div>
               </dl>
             </Group>

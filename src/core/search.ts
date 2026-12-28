@@ -10,6 +10,8 @@ import { inventoryCursor, pathInventory } from "./path-inventory.ts";
 import { readNormalizedSnapshot, readSnapshotFile, snapshotRel } from "./snapshot-file.ts";
 import { sha256 } from "./hash.ts";
 import { hasQmdIndex, loadQmdSearch, type QmdSearch } from "./qmd.ts";
+import { QMD_RERANK_URL_ENV } from "./config.ts";
+import { rerankWithTei } from "./rerank.ts";
 import { isAbsolute, join, relative } from "node:path";
 
 export type Mode = "lexical" | "vector" | "graph" | "combined";
@@ -106,6 +108,7 @@ const STOP = new Set(
 );
 const RRF_K = 60;
 const CANDIDATES = 30;
+const RERANK_CANDIDATES = 10;
 // Evidence tiers (docs/evaluation.md). Vector similarity alone does not separate
 // paraphrases from unrelated questions on the fixture corpus, so the middle tier
 // returns hits with a caveat instead of hiding them. The similarity thresholds are
@@ -606,7 +609,7 @@ type Snapshot = ReturnType<typeof rankSnapshot>;
 // Scope and ranking reads; the caller runs this inside a read transaction.
 function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, timings }: PreparedQuery, qmd: QmdSearch | null) {
   const scope = resolveScope(docify, input);
-  if (scope.status) return { scope, gens: [] as number[], ranked: null, missingSymbol: null as string | null };
+  if (scope.status) return { scope, ranked: null, missingSymbol: null as string | null };
   const gens = [...scope.generations.keys()];
   const vectorGens = gens.filter((g) => scope.generations.get(g)!.generation.embedding_model === embeddingIdentity(docify.config));
   const graphGens = gens.filter((g) => scope.generations.get(g)!.generation.graph_status === "ok" || scope.generations.get(g)!.generation.graph_status === "partial");
@@ -664,11 +667,41 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   const order = [...fused].sort((a, b) => b[1].score - a[1].score);
   const passages = loadPassages(docify, order.slice(0, CANDIDATES).map(([rowid]) => rowid), gens);
-  return { scope, gens, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdReady: qmdHits !== null, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
 }
 
-// Evidence gate, packing and rendering. Reads nothing from the store.
-function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: PreparedQuery, snapshot: Snapshot, nonce: string): SearchResult {
+type Ranked = NonNullable<Snapshot["ranked"]>;
+
+async function rerankOrder(query: string, ranked: Ranked, warnings: string[], timings: Record<string, number>) {
+  const endpoint = process.env[QMD_RERANK_URL_ENV]?.trim();
+  if (!endpoint || !ranked.qmdReady) return ranked.order;
+  // Keep exact API symbol results in their original slots and never send them to the reranker.
+  const candidates = ranked.order.slice(0, RERANK_CANDIDATES).flatMap((hit, position) => {
+    const p = ranked.passages.get(hit[0]);
+    if (!p || hit[1].via.includes("symbol")) return [];
+    return [{ hit, position, text: p.text }];
+  });
+  if (candidates.length < 2) return ranked.order;
+  const start = performance.now();
+  try {
+    const indices = await rerankWithTei(endpoint, query, candidates.map((candidate) => candidate.text));
+    const order = [...ranked.order];
+    for (const [position, index] of indices.entries()) {
+      const [rowid, entry] = candidates[index]!.hit;
+      order[candidates[position]!.position] = [rowid, { ...entry, via: [...entry.via, `tei#${position + 1}`] }];
+    }
+    return order;
+  } catch {
+    // Error bodies and endpoint values can contain private text or deployment details.
+    warnings.push("Host reranker unavailable; using the original search ranking.");
+    return ranked.order;
+  } finally {
+    timings.rerankMs = Math.round(performance.now() - start);
+  }
+}
+
+// Evidence gate, optional host reranking, packing and rendering. Reads nothing from the store.
+async function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: PreparedQuery, snapshot: Snapshot, nonce: string): Promise<SearchResult> {
   const scope = snapshot.scope;
   const base = {
     query,
@@ -685,8 +718,6 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
     return finalize(empty, maxTokens, nonce);
   }
   const ranked = snapshot.ranked!;
-  const gens = snapshot.gens;
-
   // Evidence gate: a strong embedding match or a passage that contains most query terms.
   const { words, symbols } = queryTerms(query);
   const coverage = (text: string) => {
@@ -713,10 +744,11 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
   const hits: SearchHit[] = [];
   let omitted = 0;
   if (evidence) {
+    const order = mode === "combined" ? await rerankOrder(query, ranked, base.warnings, timings) : ranked.order;
     const fixed = renderText({ status: "ok", hits: [], warnings: base.warnings, omitted: 99, notIndexed: base.notIndexed, availableVersions: undefined }, 99999, nonce);
     let used = countTokens(fixed);
     let truncatedOnce = false;
-    for (const [rowid, f] of ranked.order) {
+    for (const [rowid, f] of order) {
       const p = ranked.passages.get(rowid);
       if (!p) {
         omitted++;
@@ -876,7 +908,7 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
   for (const q of prepared) await embedFor(docify, q);
   const qmd = await qmdFor(docify, mode);
   const snapshots = docify.db.transaction(() => prepared.map((q) => rankSnapshot(docify, q, qmd)))();
-  const results = prepared.map((q, i) => finishSearch(docify, q, snapshots[i]!, newNonce()));
+  const results = await Promise.all(prepared.map((q, i) => finishSearch(docify, q, snapshots[i]!, newNonce())));
 
   // Warnings every query reported (scope warnings) are shown once at the top.
   const shared = results[0]!.warnings.filter((w) => results.every((r) => r.warnings.includes(w)));

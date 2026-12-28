@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { OLLAMA_DURATION } from "./ollama-duration.ts";
 
+export const QMD_RERANK_URL_ENV = "DOCIFY_QMD_RERANK_URL";
+
 export interface GraphProviderConfig {
   backend: string; // Graphify --backend value
   model: string;
@@ -596,6 +598,7 @@ export function describeConfig(config: DocifyConfig, env: Env = process.env): Co
   };
   addCredential(config.embeddingBaseUrlEnv, "embedding base URL");
   addCredential(config.embeddingApiKeyEnv, "embedding API key");
+  addCredential(QMD_RERANK_URL_ENV, "TEI reranker base URL for qmd Combined search");
   addCredential(config.graph?.baseUrlEnv, "graph base URL");
   addCredential(config.graph?.apiKeyEnv, "graph API key");
   addCredential(config.crawl4aiApiKeyEnv, "Crawl4AI token");

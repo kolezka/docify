@@ -395,6 +395,14 @@ Docify can use [qmd](https://github.com/tobi/qmd/tree/v2.9.0) for local BM25 ran
 
 Switching between `qmd` and `hybrid` reuses existing qmd indexes. Set `lexicalProvider` back to `builtin` to switch back without preparing anything. The qmd indexes are read-only during search and follow the lifetime of their snapshots, including full-store backup and pruning.
 
+#### Reuse host models with qmd
+
+`combined` search fuses qmd text matches with the vectors Docify already stores. In **Settings → Embeddings**, select the existing host provider and model, for example **Ollama → bge-m3** with the host's Ollama URL and 1024 dimensions. If Docify already uses that provider and model, no embedding changes or reindexing are required. If you switch embedding models, Prepare the sources to create matching vectors. Docify never creates a second qmd vector index or loads qmd's models.
+
+To also use an existing [Text Embeddings Inference (TEI) reranker](https://github.com/huggingface/text-embeddings-inference#using-re-ranking-models), set `DOCIFY_QMD_RERANK_URL` to its base URL (without `/rerank`) in the Docify process environment, or as a runtime variable in Compose or Coolify. Restart Docify to apply it; unset the variable to disable reranking without changing any index. Use a trusted private service reachable from Docify: it receives the query and up to ten candidate passages, potentially from private sources. The endpoint must not contain credentials and redirects are not followed.
+
+The host reranker applies only to `combined` searches with a usable qmd ranking path and existing evidence. It does not move exact API-symbol matches or change evidence thresholds. `tei#` in a hit's provenance shows the rerank position; its `score` is still the retrieval score. If the reranker fails or takes over five seconds, Docify keeps its original ranking and warns. Lexical, Vector, Graph and Built-in-only searches do not call the reranker.
+
 Before downgrading to a build that does not recognize `hybrid`, select `builtin` or `qmd` while the current build is still running. When restoring a backup saved with `hybrid` into an older build with the same store schema, use `docify import BACKUP --keep-config` to keep that installation's supported settings.
 
 The lexical provider does not change embedding settings. Prepare automatically generates missing document vectors with the configured Docify embedding provider and reuses compatible vectors. `combined` and `vector` embed the query with that provider; `lexical` and `graph` do not. Selecting qmd never runs qmd's embedding pipeline and does not download any of its models.
