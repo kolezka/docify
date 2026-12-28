@@ -19,10 +19,10 @@ test("an entry says what it is, how many people it let in and who added it", () 
 test("removing an entry is explained by what happens to the people it let in and to newcomers", () => {
   expect(removeMessage(rule(), "pending")).toBe("Nobody has signed in through this entry. From now on the people it covered wait for approval.");
   expect(removeMessage(rule({ people: 1 }), "refuse")).toBe(
-    "1 person it let in is signed out, that person's MCP keys end, and the account waits for your approval. From now on other people it covered are refused.",
+    "1 person it let in is signed out, that person's MCP keys and API tokens stop working, and the account waits for your approval. From now on other people it covered are refused.",
   );
   expect(removeMessage(rule({ people: 3 }), "pending")).toBe(
-    "3 people it let in are signed out, their MCP keys end, and the accounts wait for your approval. From now on other people it covered wait for approval.",
+    "3 people it let in are signed out, their MCP keys and API tokens stop working, and the accounts wait for your approval. From now on other people it covered wait for approval.",
   );
 });
 

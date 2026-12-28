@@ -15,6 +15,7 @@ Chosen 2026-12-13 by the owner from draft `search/hig-split` v2. Every later scr
 Sidebar, Button (primary, outline, danger, icon), Input, Textarea, Select, Popover, DropdownMenu, Dialog, Sheet (New source), Tabs and segmented radio groups, Badge, Alert, Table, Switch, Slider, Progress, Tooltip, Separator. Icons: lucide (`@lucide/svelte`), 16px, stroke 1.75.
 
 - One filled primary button per area; everything else outline. Destructive actions use the danger outline and confirm in a Dialog.
+- Account keeps MCP keys and REST API tokens in separate cards with their own destination and usage instructions. Reveal a new credential only in its creation dialog, with a Copy button and a warning that it cannot be shown again. Name the credential and the immediate consequence in the revoke confirmation, with Revoke and Cancel (HIG Alerts, apple@unknown `p_7422f051123a643b9805`).
 - Menus and popovers close on Escape and outside click; choosing an option updates the trigger's label.
 - Form fields (HIG Entering data, apple@unknown p_06754a0d65439469f288 and p_4d1cc41f367b8ec77041): every field has a persistent visible label, a hint below it that stays while typing, and an inline error in the hint's place (red, `role="alert"`, linked by `aria-describedby`). Fields of one group share a width and align. An optional override field is blank to inherit, with "Global default" as placeholder and the inherited value in the hint; 0 is spelled out as "No limit" wherever a limit is shown.
 

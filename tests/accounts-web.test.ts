@@ -81,11 +81,11 @@ async function setup(opts: { publicUrl?: string; admins?: string; allowedHosts?:
     d.close();
   });
   const base = `http://127.0.0.1:${server.port}`;
-  const call = async (path: string, cookie = "", method = "GET", body?: unknown) => {
+  const call = async (path: string, cookie = "", method = "GET", body?: unknown, headers: Record<string, string> = {}) => {
     const res = await fetch(base + path, {
       method,
       redirect: "manual",
-      headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      headers: { ...(cookie ? { cookie } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     return { status: res.status, res, data: (await res.clone().json().catch(() => null)) as any };
@@ -513,6 +513,90 @@ test("a member makes a personal MCP key, sees it once, and /mcp accepts it until
   expect((await call(`/api/me/keys/${keys[0].id}`, alice, "DELETE", {})).data).toEqual({ ok: true });
   expect((await mcp(token)).status).toBe(401);
   expect((await call("/api/me/keys", alice)).data.keys).toEqual([]);
+});
+
+test("REST preserves browser sessions behind Basic auth, but an explicit invalid Bearer fails", async () => {
+  const { call, people } = await setup();
+  const { alice } = await people();
+  const status = (cookie: string, authorization: string) => call("/api/sources", cookie, "GET", undefined, { authorization }).then((result) => result.status);
+  expect(await status(alice, "Basic cHJveHk6dGVzdA==")).toBe(200);
+  expect(await status("", "Basic cHJveHk6dGVzdA==")).toBe(401);
+  expect(await status(alice, "Bearer")).toBe(401);
+  expect(await status(alice, "bEaReR invalid")).toBe(401);
+});
+
+test("personal API tokens authenticate REST requests without a session and can be revoked", async () => {
+  const shared = "s".repeat(32);
+  const { call, mcp, people, signIn, d } = await setup({ mcpClients: [{ name: "ci", token: shared }] });
+  const docs = tempDir();
+  await Bun.write(`${docs}/guide.md`, "# Guide\n");
+  d.addSource({ library: "lib", version: "1", kind: "local", locator: docs });
+  const { admin, alice } = await people();
+  const path = "/api/me/api-tokens";
+  const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+  const made = await call(path, alice, "POST", { name: "automation" });
+  expect(made.status).toBe(201);
+  expect(made.res.headers.get("cache-control")).toBe("no-store");
+  const { token, key } = made.data;
+  expect(token).toMatch(/^docify_api_[A-Za-z0-9_-]{43}$/);
+  expect(key).toMatchObject({ name: "automation", prefix: token.slice(0, 15), lastUsedAt: null });
+  expect((await call(path, alice, "POST", { name: "Automation" })).status).toBe(409);
+  expect((await call(path, admin)).data).toEqual({ keys: [], max: 10 });
+  expect((await call(`${path}/${key.id}`, admin, "DELETE", {})).status).toBe(404);
+  expect((await call(path, (await signIn("code-mallory")).cookie, "POST", { name: "waiting" })).status).toBe(403);
+  expect((await call(path, alice, "POST", { name: "foreign" }, { origin: "https://elsewhere.test" })).status).toBe(403);
+
+  const mcpToken = (await call("/api/me/keys", alice, "POST", { name: "automation" })).data.token;
+  expect((await mcp(mcpToken)).status).toBe(200);
+  expect((await mcp(token)).status).toBe(401);
+  for (const other of [mcpToken, shared, "wrong"]) {
+    expect((await call("/api/sources", admin, "GET", undefined, auth(other))).status).toBe(401);
+  }
+  expect((await call("/api/sources", "", "GET", undefined, { "x-docify-token": token })).status).toBe(401);
+  const seen = await call("/api/sources", "", "GET", undefined, auth(token));
+  expect(seen.status).toBe(200);
+  expect(seen.data[0].locator).toBe(docs.split("/").pop());
+  expect((await call("/api/config", admin, "GET", undefined, auth(token))).status).toBe(403);
+  expect((await call("/api/search", "", "POST", { query: "guide", mode: "lexical" }, auth(token))).status).toBe(200);
+
+  const own = (await call(path, alice)).data;
+  expect(own.keys).toEqual([{ ...key, lastUsedAt: expect.any(String) }]);
+  expect(JSON.stringify(own)).not.toContain(token);
+  expect((await call("/api/session", alice, "DELETE", {})).status).toBe(200);
+  expect((await call(path, alice)).status).toBe(401);
+  expect((await call("/api/sources", "", "GET", undefined, auth(token))).status).toBe(200);
+  const signedIn = (await signIn("code-alice")).cookie;
+  expect((await call(`${path}/${key.id}`, signedIn, "DELETE", {})).status).toBe(200);
+  const rejected = await call("/api/sources", "", "GET", undefined, auth(token));
+  expect(rejected.status).toBe(401);
+  expect(rejected.res.headers.get("www-authenticate")).toContain("Bearer");
+  expect((await mcp(mcpToken)).status).toBe(200);
+});
+
+test("API tokens respect role changes and cannot administer accounts or mint credentials", async () => {
+  const { call, people } = await setup();
+  const { admin, alice, aliceId } = await people();
+  const path = "/api/me/api-tokens";
+  const create = async (cookie: string, name: string) => ({ authorization: `Bearer ${(await call(path, cookie, "POST", { name })).data.token}` });
+  const member = await create(alice, "member automation");
+  expect((await call(`/api/users/${aliceId}`, admin, "PATCH", { role: "admin" })).status).toBe(200);
+  expect((await call("/api/config", "", "GET", undefined, member)).status).toBe(401);
+  const elevated = await create(alice, "admin automation");
+  expect((await call("/api/config", "", "GET", undefined, elevated)).status).toBe(200);
+  expect((await call("/api/pins", "", "PUT", { library: "bun", version: "1" }, elevated)).status).toBe(200);
+  for (const blocked of [path, "/api/me/keys", "/api/me/queries", "/api/users", "/api/access"]) {
+    expect([blocked, (await call(blocked, "", "GET", undefined, elevated)).status]).toEqual([blocked, 401]);
+  }
+  for (const blocked of [path, "/api/me/keys", "/api/repository-connections/start", "/api/repository-connections/finish"]) {
+    expect([blocked, (await call(blocked, "", "POST", { name: "another" }, elevated)).status]).toEqual([blocked, 401]);
+  }
+  expect((await call(`/api/users/${aliceId}`, admin, "PATCH", { role: "member" })).status).toBe(200);
+  expect((await call("/api/config", "", "GET", undefined, elevated)).status).toBe(403);
+  expect((await call("/api/sources", "", "GET", undefined, elevated)).status).toBe(200);
+  expect((await call(`/api/users/${aliceId}`, admin, "PATCH", { status: "disabled" })).status).toBe(200);
+  expect((await call("/api/sources", "", "GET", undefined, elevated)).status).toBe(401);
+  expect((await call(`/api/users/${aliceId}`, admin, "PATCH", { status: "active" })).status).toBe(200);
+  expect((await call("/api/sources", "", "GET", undefined, elevated)).status).toBe(401);
 });
 
 test("keys belong to their owner: nobody else lists or revokes them, and a waiting account gets none", async () => {

@@ -50,7 +50,7 @@ export interface ApiDeps {
   project: string;
   sourceRoots: string[];
   // Host, token, content type and Origin; null lets the request through.
-  guard: (req: Request, bodyType: string, access: Access) => Response | null;
+  guard: (req: Request, bodyType: string, access: Access, allowApiToken?: boolean) => Response | null;
   repositorySession?: (req: Request) => string | null;
   accounts?: {
     store: AccountStore | null;
@@ -191,11 +191,11 @@ export function createApi(deps: ApiDeps) {
 
   const app = new OpenAPIHono({ defaultHook: invalidInput });
   app.onError((err) => fail(err));
-  app.notFound((c) => deps.guard(c.req.raw, "application/json", "admin") ?? new Response("not found", { status: 404 }));
+  app.notFound((c) => deps.guard(c.req.raw, "application/json", "admin", true) ?? new Response("not found", { status: 404 }));
 
   // Guards run before routing and validation, so a refused request learns nothing about the input.
-  const guards = (access: Access, requiresAccounts: boolean): MiddlewareHandler => async (c, next) => {
-    const blocked = deps.guard(c.req.raw, c.req.path === "/api/import" ? "application/octet-stream" : "application/json", access);
+  const guards = (access: Access, requiresAccounts: boolean, allowApiToken: boolean): MiddlewareHandler => async (c, next) => {
+    const blocked = deps.guard(c.req.raw, c.req.path === "/api/import" ? "application/octet-stream" : "application/json", access, allowApiToken);
     if (blocked) return blocked;
     if (importing) return json({ error: "a store import is running; try again in a moment", code: "busy" }, 503);
     if (requiresAccounts && !deps.accounts?.store) throw new DocifyError("accounts_off", "accounts are not enabled on this server");
@@ -206,11 +206,17 @@ export function createApi(deps: ApiDeps) {
 
   app.openAPIRegistry.registerComponent("securitySchemes", "docifySession", { type: "apiKey", in: "cookie", name: "docify_session" });
 
-  // New routes are admin-only unless registered with member or publicRoute.
-  const register = (access: Access, requiresAccounts = false) => <R extends RouteConfig>(route: R, handler: (c: Context) => Response | Promise<Response>) =>
-    app.openapi(createRoute({ ...route, middleware: [guards(access, requiresAccounts)] }), handler as never);
+  app.openAPIRegistry.registerComponent("securitySchemes", "docifyApiToken", { type: "http", scheme: "bearer", description: "Personal API token created under Account → API Tokens" });
+
+  // REST routes are admin-only unless registered with member. Account management and browser
+  // OAuth flows do not accept API tokens; otherwise a leaked token could create new credentials.
+  const register = (access: Access, auth: "api" | "browser" | "account" = "api") => <R extends RouteConfig>(route: R, handler: (c: Context) => Response | Promise<Response>) => {
+    const security = auth === "account" ? [{ docifySession: [] }] : auth === "browser" ? [{ docifyToken: [] }, { docifySession: [] }] : route.security;
+    return app.openapi(createRoute({ ...route, ...(security && { security }), middleware: [guards(access, auth === "account", auth === "api")] }), handler as never);
+  };
   const add = register("admin"), member = register("member"), publicRoute = register("open");
-  const accountAdmin = register("admin", true), accountMember = register("member", true);
+  const browserAdmin = register("admin", "browser");
+  const accountAdmin = register("admin", "account"), accountMember = register("member", "account");
   const isMember = (c: Context) => deps.accounts?.actor(c.req.raw)?.role === "member";
   const valid = <T extends z.ZodType>(c: Context, target: "json" | "query" | "param", _schema: T) => (c.req.valid as (t: string) => unknown)(target) as z.output<T>;
   const sourceId = (c: Context) => valid(c, "param", s.SourceIdParam).id;
@@ -226,11 +232,11 @@ export function createApi(deps: ApiDeps) {
     if (!identity) throw new DocifyError('invalid_input', 'Administrator session required');
     return JSON.stringify([identity, nonce]);
   };
-  add({ method: 'post', path: '/api/repository-connections/start', tags: ['Repositories'], summary: 'Authorize GitHub repository access', request: { body: s.jsonBody(s.RepositoryFlowStart) }, responses: { 200: s.json(z.object({ url: z.string() }), 'Authorization URL'), ...s.errors(400) } }, c => {
+  browserAdmin({ method: 'post', path: '/api/repository-connections/start', tags: ['Repositories'], summary: 'Authorize GitHub repository access', request: { body: s.jsonBody(s.RepositoryFlowStart) }, responses: { 200: s.json(z.object({ url: z.string() }), 'Authorization URL'), ...s.errors(400) } }, c => {
     if (!repoFlow) throw new DocifyError('invalid_input', 'GitHub repository app is not configured');
     return json({ url: repoFlow.start(flowOwner(c.req.raw, valid(c, 'json', s.RepositoryFlowStart).browserNonce)) });
   });
-  add({ method: 'post', path: '/api/repository-connections/finish', tags: ['Repositories'], summary: 'Connect authorized GitHub installations', request: { body: s.jsonBody(s.RepositoryFlowFinish) }, responses: { 200: s.json(s.Ok, 'Connected'), ...s.errors(400) } }, async c => {
+  browserAdmin({ method: 'post', path: '/api/repository-connections/finish', tags: ['Repositories'], summary: 'Connect authorized GitHub installations', request: { body: s.jsonBody(s.RepositoryFlowFinish) }, responses: { 200: s.json(s.Ok, 'Connected'), ...s.errors(400) } }, async c => {
     if (!repoFlow || !repoApp) throw new DocifyError('invalid_input', 'GitHub repository app is not configured');
     const { browserNonce, state, code } = valid(c, 'json', s.RepositoryFlowFinish);
     const entries = await repoFlow.finish(flowOwner(c.req.raw, browserNonce), state, code);
@@ -326,7 +332,7 @@ export function createApi(deps: ApiDeps) {
     (c) => json({ users: requireStore().listUsers().map((u) => userView(u, actorOf(c))) }),
   );
   accountAdmin(
-    { method: "patch", path: "/api/users/{id}", tags: ["Accounts"], summary: "Approve, disable or change the role of an account", description: "Administrators only. `status: active` approves a pending account or re-enables a disabled one; `disabled` also ends the person's sessions and MCP keys. Your own account and accounts named in DOCIFY_ADMINS are refused with 409.", request: { params: s.AccountId, body: s.jsonBody(s.UpdateUser) }, responses: { 200: s.json(s.User, "Approve, disable or change the role of an account"), ...s.errors(404, 400, 409, 415) } },
+    { method: "patch", path: "/api/users/{id}", tags: ["Accounts"], summary: "Approve, disable or change the role of an account", description: "Administrators only. `status: active` approves a pending account or re-enables a disabled one; `disabled` also ends the person's sessions, MCP keys and API tokens. Promoting a member revokes their API tokens so they cannot gain administrator access. Your own account and accounts named in DOCIFY_ADMINS are refused with 409.", request: { params: s.AccountId, body: s.jsonBody(s.UpdateUser) }, responses: { 200: s.json(s.User, "Approve, disable or change the role of an account"), ...s.errors(404, 400, 409, 415) } },
     (c) => {
       const accountStore = requireStore();
       const b = valid(c, "json", s.UpdateUser);
@@ -374,7 +380,7 @@ export function createApi(deps: ApiDeps) {
     },
   );
   accountAdmin(
-    { method: "delete", path: "/api/access/rules/{id}", tags: ["Accounts"], summary: "Remove an access rule", description: "Administrators only. The people it let in are signed out, lose their MCP keys and wait for approval; `suspended` lists their logins. Accounts approved by hand stay. An entry that lets the caller in is refused with 409.", request: { params: s.AccountId }, responses: { 200: s.json(s.Ok.extend({ suspended: z.array(z.string()) }), "Remove an access rule"), ...s.errors(404, 409, 415) } },
+    { method: "delete", path: "/api/access/rules/{id}", tags: ["Accounts"], summary: "Remove an access rule", description: "Administrators only. The people it let in are signed out, lose their MCP keys and API tokens, and wait for approval; `suspended` lists their logins. Accounts approved by hand stay. An entry that lets the caller in is refused with 409.", request: { params: s.AccountId }, responses: { 200: s.json(s.Ok.extend({ suspended: z.array(z.string()) }), "Remove an access rule"), ...s.errors(404, 409, 415) } },
     (c) => {
       const accountStore = requireStore();
       const actor = actorOf(c);
@@ -406,6 +412,31 @@ export function createApi(deps: ApiDeps) {
       const { accountStore, user } = me(c);
       const key = accountStore.revokeKey(user.id, accountId(c, "key_unknown", "unknown key"));
       docify.logs.append("accounts", `${user.login} revoked the MCP key "${key.name}"`);
+      return json({ ok: true });
+    },
+  );
+  accountMember(
+    { method: "get", path: "/api/me/api-tokens", tags: ["Accounts"], summary: "List your API tokens", description: "Requires an approved account's browser session. Only shows your own tokens, without the secret.", responses: { 200: s.json(z.object({ keys: z.array(s.Key), max: z.number() }), "List your API tokens"), ...s.errors(404) } },
+    (c) => {
+      const { accountStore, user } = me(c);
+      return json({ keys: accountStore.listKeys(user.id, "api").map(keyView), max: MAX_KEYS_PER_USER });
+    },
+  );
+  accountMember(
+    { method: "post", path: "/api/me/api-tokens", tags: ["Accounts"], summary: "Create an API token (shown once)", description: "Requires an approved account's browser session. The token has no expiry. Use it as `Authorization: Bearer <token>` on the REST API, not on `/mcp`. This is the only response that includes the secret. Names are unique per person, at most ten API tokens.", request: { body: s.jsonBody(s.KeyName) }, responses: { 201: s.json(z.object({ key: s.Key, token: z.string() }), "Create an API token"), ...s.errors(404, 400, 409, 415) } },
+    (c) => {
+      const { accountStore, user } = me(c);
+      const { key, token } = accountStore.createKey(user.id, valid(c, "json", s.KeyName).name, "api");
+      docify.logs.append("accounts", `${user.login} created API token ${key.id}`);
+      return json({ key: keyView(key), token }, 201);
+    },
+  );
+  accountMember(
+    { method: "delete", path: "/api/me/api-tokens/{id}", tags: ["Accounts"], summary: "Revoke your API token", description: "Requires an approved account's browser session. The token stops working at once. Another person's token answers 404.", request: { params: s.AccountId }, responses: { 200: s.json(s.Ok, "Revoke your API token"), ...s.errors(404, 415) } },
+    (c) => {
+      const { accountStore, user } = me(c);
+      const key = accountStore.revokeKey(user.id, accountId(c, "key_unknown", "unknown key"), "api");
+      docify.logs.append("accounts", `${user.login} revoked API token ${key.id}`);
       return json({ ok: true });
     },
   );
@@ -997,7 +1028,8 @@ export function createApi(deps: ApiDeps) {
         graphWeight: b.graphWeight ?? undefined,
         project,
       };
-      const actor = deps.accounts?.actor(c.req.raw);
+      // Recent searches covers browser and MCP searches, not REST token traffic.
+      const actor = c.req.raw.headers.has("authorization") ? undefined : actorOf(c);
       const note = (q: { query: string; status: string; hits: unknown[] }) => {
         if (actor) deps.accounts!.remember(actor, { via: "web", query: q.query, status: q.status, hits: q.hits.length, scope: scopeText(common) });
       };
@@ -1168,10 +1200,10 @@ export function openApiSpec(): { openapi: string; paths: Record<string, Record<s
       title: "Docify web API",
       version: VERSION,
       description:
-        "Controls Docify and reads everything it stores: sources, preparation, generations, search, settings, logs and backups. When `DOCIFY_WEB_TOKEN` is set, every call needs it, sent as `X-Docify-Token`; without it the API needs no token unless GitHub accounts are enabled. With accounts, use the session cookie (named `__Host-docify_session` over HTTPS). Members may search, read and manage their own keys and history; management routes require an administrator. Requests other than GET must send JSON, except `/api/import`, which takes the backup as raw bytes. Errors are `{ error, code, field? }`.",
+        "Controls Docify and reads everything it stores: sources, preparation, generations, search, settings, logs and backups. When `DOCIFY_WEB_TOKEN` is set, every call needs it, sent as `X-Docify-Token`; without it the API needs no token unless GitHub accounts are enabled. With accounts, use a personal API token as `Authorization: Bearer <token>` or the session cookie (named `__Host-docify_session` over HTTPS). Members may search and read; store management requires an administrator. Managing accounts, access, personal credentials and search history, and authorizing GitHub repository access require a browser session in accounts mode. Requests other than GET must send JSON, except `/api/import`, which takes the backup as raw bytes. Errors are `{ error, code, field? }`.",
     },
     servers: [{ url: "/" }],
-    security: [{ docifyToken: [] }, { docifySession: [] }],
+    security: [{ docifyToken: [] }, { docifySession: [] }, { docifyApiToken: [] }],
     tags: [
       { name: "Sources", description: "Register, configure, inspect and remove sources" },
       { name: "Operations", description: "Prepare, cancel, summarize and compress" },

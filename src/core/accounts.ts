@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +12,13 @@ export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_SESSIONS_PER_USER = 10;
 // A personal MCP key starts with this, so a pasted key is recognisable and a secret scanner can find it.
 export const MCP_KEY_PREFIX = "dcf_";
+export const API_TOKEN_PREFIX = "docify_api_";
 export const MAX_KEYS_PER_USER = 10;
+const KEY_STORES = {
+  mcp: { table: "mcp_keys", prefix: MCP_KEY_PREFIX },
+  api: { table: "api_tokens", prefix: API_TOKEN_PREFIX },
+} as const;
+type KeyKind = keyof typeof KEY_STORES;
 export const MAX_QUERIES_PER_USER = 200;
 // Each organization on the access list costs one GitHub request per sign-in.
 export const MAX_ORG_RULES = 10;
@@ -21,6 +27,7 @@ const QUERY_MAX_CHARS = 500;
 const KEY_NAME_MAX_CHARS = 60;
 // last_used_at is for people, not for audit: one write a minute per key is enough.
 const KEY_USE_STEP_MS = 60_000;
+const ACCOUNTS_BUSY_TIMEOUT_MS = 10_000;
 
 export type Role = "admin" | "member";
 export type UserStatus = "pending" | "active" | "disabled";
@@ -165,6 +172,23 @@ CREATE TABLE IF NOT EXISTS mcp_keys (
   last_used_at TEXT
 );
 CREATE INDEX IF NOT EXISTS mcp_keys_user ON mcp_keys(user_id);
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens(user_id);
+-- Apply even after a rollback to a version that does not know about API tokens.
+CREATE TRIGGER IF NOT EXISTS revoke_api_tokens_on_access_change
+AFTER UPDATE OF status, role ON users
+WHEN NEW.status <> 'active' OR (OLD.role = 'member' AND NEW.role = 'admin')
+BEGIN
+  DELETE FROM api_tokens WHERE user_id = NEW.id;
+END;
 -- What each person searched for, for that person only. Here and not in docify.sqlite: queries never write to the store.
 CREATE TABLE IF NOT EXISTS queries (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,7 +233,7 @@ export class AccountStore {
     // Owner only, like logs.sqlite: the file names everyone who can sign in.
     chmodSync(file, 0o600);
     this.db.run("PRAGMA journal_mode = WAL");
-    this.db.run("PRAGMA busy_timeout = 10000");
+    this.db.run(`PRAGMA busy_timeout = ${ACCOUNTS_BUSY_TIMEOUT_MS}`);
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA);
     this.db.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)", [String(ACCOUNTS_SCHEMA_VERSION)]);
@@ -481,56 +505,72 @@ export class AccountStore {
     })();
   }
 
-  listKeys(userId: number): KeyRow[] {
-    return this.db.query<KeyRow, [number]>(`SELECT ${KEY_COLUMNS} FROM mcp_keys WHERE user_id = ? ORDER BY id DESC`).all(userId);
+  listKeys(userId: number, kind: KeyKind = "mcp"): KeyRow[] {
+    const { table } = KEY_STORES[kind];
+    return this.db.query<KeyRow, [number]>(`SELECT ${KEY_COLUMNS} FROM ${table} WHERE user_id = ? ORDER BY id DESC`).all(userId);
   }
 
   // The key is returned once and never again: the file keeps its hash and its first characters.
-  createKey(userId: number, name: unknown): { key: KeyRow; token: string } {
+  createKey(userId: number, name: unknown, kind: KeyKind = "mcp"): { key: KeyRow; token: string } {
+    const { table, prefix } = KEY_STORES[kind];
     const label = typeof name === "string" ? name.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() : "";
     if (!label) throw new DocifyError("invalid_input", "a key needs a name, such as the computer it is for");
     if (label.length > KEY_NAME_MAX_CHARS) throw new DocifyError("invalid_input", `a key name has at most ${KEY_NAME_MAX_CHARS} characters`);
     return this.db.transaction(() => {
       if (this.getUser(userId)?.status !== "active") throw new DocifyError("conflict", "only an approved account can have keys");
-      const keys = this.listKeys(userId);
+      const keys = this.listKeys(userId, kind);
       if (keys.some((k) => k.name.toLowerCase() === label.toLowerCase())) throw new DocifyError("exists", `you already have a key named ${label}`);
       if (keys.length >= MAX_KEYS_PER_USER) throw new DocifyError("conflict", `you can have at most ${MAX_KEYS_PER_USER} keys; revoke one first`);
-      const token = MCP_KEY_PREFIX + randomBytes(32).toString("base64url");
-      const { lastInsertRowid } = this.db.run("INSERT INTO mcp_keys (user_id, name, prefix, token_hash, created_at) VALUES (?, ?, ?, ?, ?)", [
+      const token = prefix + randomBytes(32).toString("base64url");
+      const { lastInsertRowid } = this.db.run(`INSERT INTO ${table} (user_id, name, prefix, token_hash, created_at) VALUES (?, ?, ?, ?, ?)`, [
         userId,
         label,
-        token.slice(0, MCP_KEY_PREFIX.length + 4),
+        token.slice(0, prefix.length + 4),
         hashToken(token),
         this.iso(),
       ]);
-      const key = this.db.query<KeyRow, [number]>(`SELECT ${KEY_COLUMNS} FROM mcp_keys WHERE id = ?`).get(Number(lastInsertRowid))!;
+      const key = this.db.query<KeyRow, [number]>(`SELECT ${KEY_COLUMNS} FROM ${table} WHERE id = ?`).get(Number(lastInsertRowid))!;
       return { key, token };
-    })();
+    }).immediate();
   }
 
   // Only the owner: an unknown id and someone else's key read the same.
-  revokeKey(userId: number, keyId: number): KeyRow {
-    return this.db.transaction(() => {
-      const key = this.db.query<KeyRow, [number, number]>(`SELECT ${KEY_COLUMNS} FROM mcp_keys WHERE id = ? AND user_id = ?`).get(keyId, userId);
-      if (!key) throw new DocifyError("key_unknown", "unknown key");
-      this.db.run("DELETE FROM mcp_keys WHERE id = ?", [keyId]);
-      return key;
-    })();
+  revokeKey(userId: number, keyId: number, kind: KeyKind = "mcp"): KeyRow {
+    const { table } = KEY_STORES[kind];
+    const key = this.db.query<KeyRow, [number, number]>(`DELETE FROM ${table} WHERE id = ? AND user_id = ? RETURNING ${KEY_COLUMNS}`).get(keyId, userId);
+    if (!key) throw new DocifyError("key_unknown", "unknown key");
+    return key;
   }
 
   // Who a bearer token belongs to. The lookup is by hash, so nothing here compares secrets byte by byte.
-  userForKey(token: string | null | undefined): { user: UserRow; key: KeyRow } | null {
-    if (!token?.startsWith(MCP_KEY_PREFIX)) return null;
-    const key = this.db
-      .query<KeyRow & { user_id: number }, [string]>(`SELECT ${KEY_COLUMNS}, user_id FROM mcp_keys WHERE token_hash = ?`)
-      .get(hashToken(token));
-    if (!key) return null;
-    const user = this.getUser(key.user_id);
-    if (user?.status !== "active") return null;
-    const now = this.iso();
-    this.db.run("UPDATE mcp_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)", [now, key.id, this.iso(-KEY_USE_STEP_MS)]);
-    const { user_id: _owner, ...row } = key;
-    return { user, key: { ...row, last_used_at: row.last_used_at ?? now } };
+  userForKey(token: string | null | undefined, kind: KeyKind = "mcp"): { user: UserRow; key: KeyRow } | null {
+    const { table, prefix } = KEY_STORES[kind];
+    if (!token?.startsWith(prefix) || token.length !== prefix.length + 43) return null;
+    // Read the role and token in the same snapshot, including during a promotion that revokes it.
+    const row = this.db.query<UserRow & { key_id: number; key_name: string; prefix: string; key_created_at: string; last_used_at: string | null }, [string]>(`
+      SELECT ${USER_COLUMNS.replace(/(\w+)/g, "u.$1")},
+        k.id AS key_id, k.name AS key_name, k.prefix, k.created_at AS key_created_at, k.last_used_at
+      FROM ${table} k JOIN users u ON u.id = k.user_id
+      WHERE k.token_hash = ? AND u.status = 'active'
+    `).get(hashToken(token));
+    if (!row) return null;
+    const { key_id, key_name, prefix: hint, key_created_at, last_used_at, ...user } = row;
+    const cutoff = this.iso(-KEY_USE_STEP_MS);
+    const key = { id: key_id, name: key_name, prefix: hint, created_at: key_created_at, last_used_at };
+    if (!last_used_at || last_used_at < cutoff) {
+      const usedAt = this.iso();
+      // REST authentication need not wait for a competing writer just to update the display timestamp.
+      if (kind === "api") this.db.run("PRAGMA busy_timeout = 0");
+      try {
+        this.db.run(`UPDATE ${table} SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`, [usedAt, key_id, cutoff]);
+        key.last_used_at = usedAt;
+      } catch (err) {
+        if (kind !== "api" || !(err instanceof SQLiteError) || err.code !== "SQLITE_BUSY") throw err;
+      } finally {
+        if (kind === "api") this.db.run(`PRAGMA busy_timeout = ${ACCOUNTS_BUSY_TIMEOUT_MS}`);
+      }
+    }
+    return { user, key };
   }
 
   // The words of a search, not its results. Each person keeps the newest MAX_QUERIES_PER_USER.

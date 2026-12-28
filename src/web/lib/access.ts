@@ -43,7 +43,7 @@ export function removeMessage(rule: RuleInfo, outsiders: Outsiders): string {
   const later = outsiders === "refuse" ? "are refused" : "wait for approval";
   if (!rule.people) return `Nobody has signed in through this entry. From now on the people it covered ${later}.`;
   const one = rule.people === 1;
-  return `${count(rule.people)} it let in ${one ? "is" : "are"} signed out, ${one ? "that person's" : "their"} MCP keys end, and ${one ? "the account waits" : "the accounts wait"} for your approval. From now on other people it covered ${later}.`;
+  return `${count(rule.people)} it let in ${one ? "is" : "are"} signed out, ${one ? "that person's" : "their"} MCP keys and API tokens stop working, and ${one ? "the account waits" : "the accounts wait"} for your approval. From now on other people it covered ${later}.`;
 }
 
 // Shown under an account that an entry let in.

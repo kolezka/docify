@@ -264,6 +264,52 @@ test("a person creates an MCP key; the file keeps only its hash and the key find
   expect(dump).not.toContain(token.slice(8));
 });
 
+test("API tokens outlive sessions and store reopen, but removal and access-rule suspension revoke them", () => {
+  let now = Date.parse("2026-11-14T12:00:00Z");
+  const clock = () => now;
+  const { home, store } = open("boss", clock);
+  const admin = store.signIn(boss).user;
+  const rule = store.addRule("org", "acme", admin.login);
+  const member = store.signIn({ ...alice, orgs: ["acme"] });
+  const personal = store.createKey(member.user.id, "integration", "api");
+  const own = store.createKey(admin.id, "admin integration", "api");
+  using raw = new Database(join(home, ACCOUNTS_FILE), { readonly: true });
+  const row = raw.query<{ token_hash: string; prefix: string }, []>("SELECT token_hash, prefix FROM api_tokens ORDER BY id").all()[0]!;
+  expect(row.prefix).toBe(personal.key.prefix);
+  expect(row.token_hash).toMatch(/^[a-f0-9]{64}$/);
+  expect(row.token_hash).not.toContain(personal.token);
+  store.close();
+
+  now += SESSION_TTL_MS * 10;
+  const { store: restarted } = open("boss", clock, home);
+  expect(restarted.userForSession(member.session)).toBeNull();
+  expect(restarted.userForKey(personal.token, "api")?.user.id).toBe(member.user.id);
+  expect(restarted.userForKey(own.token, "api")?.user.id).toBe(admin.id);
+  restarted.removeRule(rule.id, admin.id);
+  expect(restarted.userForKey(personal.token, "api")).toBeNull();
+  restarted.updateUser(member.user.id, { status: "active" }, admin.id);
+  expect(restarted.userForKey(personal.token, "api")).toBeNull();
+  const newToken = restarted.createKey(member.user.id, "new", "api").token;
+  restarted.removeUser(member.user.id, admin.id);
+  expect(restarted.userForKey(newToken, "api")).toBeNull();
+});
+
+test("an API token authenticates while another SQLite connection holds the writer lock", () => {
+  const { home, store } = open();
+  const user = store.signIn(boss).user;
+  const { token } = store.createKey(user.id, "integration", "api");
+  using writer = new Database(join(home, ACCOUNTS_FILE));
+  writer.run("BEGIN IMMEDIATE");
+  try {
+    expect(store.userForKey(token, "api")?.user.id).toBe(user.id);
+    expect(store.listKeys(user.id, "api")[0]!.last_used_at).toBeNull();
+  } finally {
+    writer.run("ROLLBACK");
+  }
+  expect(store.userForKey(token, "api")?.user.id).toBe(user.id);
+  expect(store.listKeys(user.id, "api")[0]!.last_used_at).not.toBeNull();
+});
+
 test("a key needs a name, names are unique per person, and ten keys is the limit", () => {
   const { store } = open();
   const a = store.signIn(boss).user;

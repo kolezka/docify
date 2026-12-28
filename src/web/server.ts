@@ -7,7 +7,7 @@ import { uiAssets } from "./bundle.ts";
 import { FONT_FILES } from "./fonts.ts";
 import { liveServer } from "./live-server.ts";
 import { LOOPBACK_HOSTS, hostAllowed, hostGuard, originAllowed, parseAllowedHosts, splitList } from "../http/host.ts";
-import { bearerAuth, parseBearerClients, type BearerClient } from "../http/auth.ts";
+import { bearerAuth, bearerToken, parseBearerClients, type BearerClient } from "../http/auth.ts";
 import { RateLimiter, parseRate, rateLimit, type RateLimit } from "../http/rate-limit.ts";
 import { chain } from "../http/guard.ts";
 import { clientIp } from "../http/client-ip.ts";
@@ -193,15 +193,22 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
   // Store backups upload as raw bytes. That type also needs a CORS preflight, like JSON does.
   // With accounts the session cookie replaces the token. The cookie is sent by the browser on
   // its own, so the JSON content type and Origin checks below are what stop cross-site writes.
-  const guard = (req: Request, bodyType = "application/json", access: Access = "admin"): Response | null => {
+  const guard = (req: Request, bodyType = "application/json", access: Access = "admin", allowApiToken = false): Response | null => {
     const hostHeader = req.headers.get("host") ?? "";
     if (!allowAnyHost && !hostAllowed(hostHeader, allowedHosts)) return json({ error: "forbidden host", code: "forbidden" }, 403);
     // A link on another site carries the Lax cookie and no Origin. Browsers mark such a request,
     // and no page of ours makes one, so it stops here: an export or a search cannot be set off from outside.
     if (store && req.headers.get("sec-fetch-site") === "cross-site") return json({ error: "cross-site request refused", code: "forbidden" }, 403);
     if (access !== "open" && store) {
-      const user = store.userForSession(cookieOf(req, SESSION_COOKIE));
-      if (!user) return json({ error: "sign in to use Docify", code: "unauthorized" }, 401);
+      // An explicit bearer on a REST route never falls back to the browser's identity.
+      const usesToken = allowApiToken && /^Bearer(?:\s|$)/i.test(req.headers.get("authorization") ?? "");
+      const user = usesToken ? store.userForKey(bearerToken(req), "api")?.user : store.userForSession(cookieOf(req, SESSION_COOKIE));
+      if (!user) {
+        if (usesToken) return Response.json({ error: "missing or wrong API token", code: "unauthorized" }, {
+          status: 401, headers: { "cache-control": "no-store", "www-authenticate": 'Bearer realm="docify-api"' },
+        });
+        return json({ error: "sign in to use Docify", code: "unauthorized" }, 401);
+      }
       if (user.status !== "active") return json({ error: user.status === "pending" ? "this account is waiting for an administrator's approval" : "this account is disabled", code: "forbidden" }, 403);
       if (access === "admin" && user.role !== "admin") return json({ error: "only administrators can do this", code: "forbidden" }, 403);
       actors.set(req, user);
