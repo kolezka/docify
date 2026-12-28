@@ -1,0 +1,114 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { read, search, searchMany } from "../src/core/search.ts";
+import { hasQmdIndex } from "../src/core/qmd.ts";
+import { newDocify, tempDir, writeDocs } from "./helpers.ts";
+
+test("qmd opt-in builds a read-only index, scopes hits, and can roll back without preparing", async () => {
+  const home = tempDir();
+  const docs = tempDir();
+  const otherDocs = tempDir();
+  const docify = newDocify(home, { graph: null });
+  try {
+    writeDocs(docs, {
+      "beacon.md": "# Quartz beacon\n\nThe quartz beacon guides ships safely. Install Bun with `bun install --production`.\n",
+      "backup.md": "# Backup\n\nA quartz beacon flashes every minute.\n",
+    });
+    writeDocs(otherDocs, {
+      "other.md": "# Other\n\nA quartz from another source.\n",
+      ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`extra${i}.md`, `# Miscellaneous\n\nUnrelated guidance ${i}.\n`])),
+    });
+    const source = docify.addSource({ kind: "local", library: "beacon", locator: docs, version: "1" });
+    const other = docify.addSource({ kind: "local", library: "beacon", locator: otherDocs, version: "2" });
+    const q = { query: '"quartz beacon"', mode: "lexical", library: "beacon", version: "1" } as const;
+    const original = await docify.prepare(source.id);
+    expect(await docify.prepare(other.id)).toMatchObject({ status: "activated" });
+    expect((await search(docify, q)).hits[0]?.via).toContain("lexical#1");
+
+    docify.saveConfig({ lexicalProvider: "qmd", qmdCandidateLimit: 1 });
+    const before = await search(docify, q);
+    expect(before.hits[0]?.via).toContain("lexical#1");
+    expect(before.warnings.join(" ")).toContain("qmd index unavailable");
+
+    const updated = await docify.prepare(source.id, { onPhase: async (phase) => {
+      if (phase !== "qmd") return;
+      const during = await search(docify, q);
+      expect(during.hits[0]?.via).toContain("lexical#1");
+      expect(during.searched).toEqual([{ source: source.id, generation: original.generationId }]);
+    } });
+    expect(updated.status).toBe("activated");
+    expect(updated.generationId).not.toBe(original.generationId);
+    const dir = join(home, "snapshots", source.id, String(updated.generationId));
+    expect(hasQmdIndex(dir)).toBe(true);
+    expect((await docify.prepare(source.id)).status).toBe("unchanged");
+    const files = readdirSync(dir).sort();
+    const index = join(dir, files.find((name) => name.startsWith("qmd-") && name.endsWith(".sqlite"))!);
+    const contents = readFileSync(index);
+
+    const active = await search(docify, q);
+    expect(active.status).toBe("ok");
+    expect(active.hits).toHaveLength(1);
+    expect(active.hits[0]?.via).toEqual(["qmd#1"]);
+    expect(active.hits[0]?.citation).toMatchObject({ source: source.id, version: "1", generation: updated.generationId, document: expect.stringMatching(/^(beacon|backup)\.md$/) });
+    expect(read(docify, active.hits[0]!.id).status).toBe("ok");
+    expect((await searchMany(docify, { ...q, queries: [q.query, "unrelatedword"] })).hits[0]?.via).toContain("qmd#1");
+    expect(readdirSync(dir).sort()).toEqual(files);
+    expect(readFileSync(index)).toEqual(contents);
+    expect((await search(docify, { ...q, version: undefined })).warnings.join(" ")).toContain("qmd index unavailable");
+
+    expect((await search(docify, { ...q, query: "bun install --production" })).hits[0]?.via).toContain("qmd#1");
+    expect((await search(docify, { ...q, query: "How do I upgrade the quartz beacon?" })).hits[0]?.via).toContain("lexical#1");
+    expect(await docify.prepare(other.id)).toMatchObject({ status: "activated" });
+    const acrossSources = await search(docify, { ...q, version: undefined, query: "quartz" });
+    expect(acrossSources.hits[0]?.via).toContain("qmd#1");
+    expect(acrossSources.hits[0]?.citation.source).toBe(source.id);
+
+    writeFileSync(index, "corrupt index");
+    const fallback = await search(docify, q);
+    expect(fallback.hits[0]?.via).toContain("lexical#1");
+    expect(fallback.warnings.join(" ")).toContain("qmd index unavailable");
+    docify.saveConfig({ lexicalProvider: "builtin" });
+    const rolledBack = await search(docify, q);
+    expect(rolledBack.hits[0]?.via).toContain("lexical#1");
+    expect(rolledBack.warnings.join(" ")).not.toContain("qmd");
+    expect(rolledBack.searched).toEqual(active.searched);
+  } finally {
+    docify.close();
+    for (const dir of [home, docs, otherDocs]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("failed or cancelled qmd backfill preserves the live generation and its citations", async () => {
+  const home = tempDir();
+  const docs = tempDir();
+  const docify = newDocify(home, { graph: null });
+  try {
+    writeDocs(docs, { "beacon.md": "# Beacon\n\nThe quartz beacon guides ships safely.\n" });
+    const source = docify.addSource({ kind: "local", library: "beacon", locator: docs });
+    const original = await docify.prepare(source.id);
+    const q = { query: "quartz", mode: "lexical", library: "beacon" } as const;
+    const hit = (await search(docify, q)).hits[0]!;
+    docify.saveConfig({ lexicalProvider: "qmd" });
+
+    // Block the index rename after a real qmd build, without changing the existing snapshot.
+    const failed = await docify.prepare(source.id, { onPhase: (phase, generation) => {
+      if (phase === "qmd") mkdirSync(join(home, "snapshots", source.id, String(generation), "qmd-2.9.0.sqlite"));
+    } });
+    expect(failed).toMatchObject({ status: "unchanged", generationId: original.generationId });
+    expect(read(docify, hit.id).status).toBe("ok");
+    expect(readdirSync(join(home, "snapshots", source.id))).toEqual([String(original.generationId)]);
+
+    const cancel = new AbortController();
+    await expect(docify.prepare(source.id, { signal: cancel.signal, onPhase: (phase) => {
+      if (phase === "qmd") setTimeout(() => cancel.abort(), 5);
+    } })).rejects.toMatchObject({ code: "cancelled" });
+    expect((await search(docify, q)).searched).toEqual([{ source: source.id, generation: original.generationId }]);
+    expect(readdirSync(join(home, "snapshots", source.id))).toEqual([String(original.generationId)]);
+    expect(await docify.prepare(source.id)).toMatchObject({ status: "activated" });
+    expect((await search(docify, q)).hits[0]?.via).toContain("qmd#1");
+  } finally {
+    docify.close();
+    for (const dir of [home, docs]) rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

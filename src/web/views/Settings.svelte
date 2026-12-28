@@ -31,6 +31,8 @@
     "strongVectorSim",
     "weakVectorSim",
     "lexicalWeight",
+    "lexicalProvider",
+    "qmdCandidateLimit",
     "keepGenerations",
     "crawlProvider",
     "maxTotalMb",
@@ -46,7 +48,7 @@
   ] as const;
   // Settings a newer server adds; each is shown and saved only when /api/config reports it.
   const OPTIONAL_KEYS = ["logAgentRequests"] as const;
-  type FieldKey = Exclude<(typeof SCALAR_KEYS)[number], "embeddingProvider" | "crawlProvider"> | "maxPages" | "maxDepth";
+  type FieldKey = Exclude<(typeof SCALAR_KEYS)[number], "embeddingProvider" | "crawlProvider" | "lexicalProvider"> | "maxPages" | "maxDepth";
 
   const providers: { value: Provider; label: string }[] = [
     { value: "transformers", label: "Built-in" },
@@ -58,6 +60,10 @@
     { value: "builtin", label: "Built-in" },
     { value: "crawl4ai", label: "Crawl4AI server" },
   ];
+  const lexicalProviders = [
+    { value: "builtin", label: "Built-in" },
+    { value: "qmd", label: "qmd" },
+  ] as const;
   const ICONS = { embeddings: Box, search: Gauge, crawling: Globe, local: FolderOpen, graph: Network, storage: HardDrive, repositories: GitBranch, environment: Terminal, pins: Pin, backup: Archive } as const;
 
   // One section at a time; the first five fit the segmented control, the rest sit behind "More".
@@ -191,7 +197,10 @@
   const patch = $derived.by(() => {
     const out: Record<string, unknown> = {};
     if (!form || !desc) return out;
-    for (const key of SCALAR_KEYS) if (form[key] !== desc.values[key]) out[key] = form[key];
+    for (const key of SCALAR_KEYS) {
+      if (key === "qmdCandidateLimit" && form.lexicalProvider !== "qmd") continue;
+      if (form[key] !== desc.values[key]) out[key] = form[key];
+    }
     for (const key of ["maxPages", "maxDepth"] as const) if (form[key] !== desc.values[key]) out[key] = form[key];
     const values = desc.values as unknown as Record<string, unknown>;
     const draft = form as unknown as Record<string, unknown>;
@@ -213,7 +222,8 @@
     for (const key of ["embeddingDims", "embeddingTimeoutSeconds", "strongVectorSim", "weakVectorSim", "lexicalWeight", "keepGenerations", "crawl4aiTimeoutSeconds", "browserlessTimeoutSeconds", "gitTimeoutSeconds"] as const) {
       if (typeof form[key] !== "number" || Number.isNaN(form[key])) e[key] = "enter a number";
     }
-    for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000]] as const) {
+    for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000], ["qmdCandidateLimit", 1, 30]] as const) {
+      if (key === "qmdCandidateLimit" && form.lexicalProvider !== "qmd") continue;
       if (!Number.isSafeInteger(form[key]) || form[key] < min || form[key] > max) e[key] = `enter a whole number from ${min} to ${max}`;
     }
     if (!Number.isSafeInteger(form.maxTotalMb) || form.maxTotalMb < 0 || form.maxTotalMb > Math.floor(Number.MAX_SAFE_INTEGER / 1_000_000)) e.maxTotalMb = "enter a whole number, 0 for no limit";
@@ -530,6 +540,19 @@
             {/if}
             {#if remoteEmbeddings && form.embeddingProvider !== "openai"}{@render warnLine("Every search sends the query to this server.")}{/if}
           {:else if section === "search"}
+            <Group title="Lexical search">
+              <Row label="Lexical provider" sub="qmd requires the optional runtime and prepared indexes. Otherwise Docify uses built-in search.">
+                <Select.Root type="single" value={form.lexicalProvider} onValueChange={(v) => { if (form && (v === "builtin" || v === "qmd")) form.lexicalProvider = v; }} items={[...lexicalProviders]}>
+                  <Select.Trigger class="w-[200px]" aria-label="Lexical provider"><span class="min-w-0 flex-1 truncate text-left">{lexicalProviders.find((o) => o.value === form?.lexicalProvider)?.label}</span></Select.Trigger>
+                  <Select.Content>
+                    {#each lexicalProviders as o (o.value)}<Select.Item value={o.value} label={o.label} />{/each}
+                  </Select.Content>
+                </Select.Root>
+              </Row>
+              {#if form.lexicalProvider === "qmd"}
+                {@render field(form, "qmdCandidateLimit", "qmd candidate limit", { sub: "Maximum passages qmd can contribute before ranking and budget limits", number: true, min: "1", max: "30", step: "1", width: "w-28" })}
+              {/if}
+            </Group>
             <Group title="Evidence thresholds">
               {@render field(form, "strongVectorSim", "Strong match similarity", { sub: "0 to 1, measured for bge models", number: true, min: "0", max: "1", step: "0.01", width: "w-28" })}
               {@render field(form, "weakVectorSim", "Weak match similarity", { sub: "0 to 1, at most the strong value", number: true, min: "0", max: "1", step: "0.01", width: "w-28" })}

@@ -33,7 +33,7 @@
   type Tab = "overview" | "documents" | "options";
 
   const PHASES = ["collect", "normalize", "embed", "graph", "validate", "activate"] as const;
-  const PHASE_LABELS: Record<string, string> = { collect: "Collect", normalize: "Normalize", embed: "Embed", graph: "Graph", validate: "Validate", activate: "Activate" };
+  const PHASE_LABELS: Record<string, string> = { collect: "Collect", normalize: "Normalize", embed: "Embed", graph: "Graph", validate: "Validate", qmd: "qmd", activate: "Activate" };
   const CRAWLER_LABELS: Record<string, string> = { builtin: "Built-in", crawl4ai: "Crawl4AI", browserless: "Browserless" };
   const MISSING_PREVIEW = 6;
 
@@ -133,7 +133,8 @@
   const waiting = $derived(!!s && !preparing && !!queue.entry(s.id));
   const progressText = $derived(preparing && s ? progressLine(s) : "");
   const progress = $derived(fraction(s?.latest?.progress));
-  const phaseIndex = $derived(PHASES.indexOf((s?.latest?.phase ?? "") as (typeof PHASES)[number]));
+  const phases = $derived(s?.latest?.phase === "qmd" ? [...PHASES.slice(0, -1), "qmd", "activate"] : [...PHASES]);
+  const phaseIndex = $derived(phases.indexOf(s?.latest?.phase ?? ""));
   const failure = $derived(s?.latest?.status === "failed" ? (s.latest.error ?? "failed") : null);
   const crawl4ai = $derived<Crawl4aiSettings>(s?.crawl4ai ?? {});
   const crawlLimits = $derived(s?.crawl ?? {});
@@ -711,7 +712,7 @@
                 <span class="text-[13px] text-muted-foreground">{g ? `Generation ${g.id} keeps serving searches until the new one activates.` : "Nothing serves searches until this generation activates."}</span>
               </div>
               <ol class="flex flex-wrap gap-x-4 gap-y-2">
-                {#each PHASES as phase, i (phase)}
+                {#each phases as phase, i (phase)}
                   {@const step = phaseIndex < 0 ? (i === 0 ? "current" : "pending") : i < phaseIndex ? "done" : i === phaseIndex ? "current" : "pending"}
                   <li class="flex items-center gap-1.5 text-[13px]" aria-current={step === "current" ? "step" : undefined}>
                     {#if step === "done"}

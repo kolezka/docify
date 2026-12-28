@@ -9,6 +9,7 @@ import { matchesPath, validatePathGlobs } from "./path-filter.ts";
 import { inventoryCursor, pathInventory } from "./path-inventory.ts";
 import { readNormalizedSnapshot, readSnapshotFile, snapshotRel } from "./snapshot-file.ts";
 import { sha256 } from "./hash.ts";
+import { hasQmdIndex, loadQmdSearch, type QmdSearch } from "./qmd.ts";
 import { isAbsolute, join, relative } from "node:path";
 
 export type Mode = "lexical" | "vector" | "graph" | "combined";
@@ -331,6 +332,50 @@ function lexicalRank(docify: Docify, query: string, gens: number[]) {
     .map((r) => ({ rowid: r.rowid, score: -r.score }));
 }
 
+function qmdRank(docify: Docify, query: string, scope: Scope, rank: QmdSearch) {
+  // Use Docify's positive terms, not qmd syntax: e.g. --force names a flag, not an exclusion.
+  const terms = queryTerms(query).words.join(" ");
+  if (!terms) return [];
+  const limit = docify.config.qmdCandidateLimit;
+  const candidates: { rowid: number; position: number }[] = [];
+  for (const [generation, { source }] of scope.generations) {
+    const snapshot = join(docify.config.home, "snapshots", source.id, String(generation));
+    if (!hasQmdIndex(snapshot)) return null;
+    let hits: ReturnType<QmdSearch>;
+    try {
+      hits = rank(snapshot, terms, limit);
+    } catch {
+      // Another process can prune a snapshot our SQLite read transaction still sees.
+      return null;
+    }
+    if (!hits.length) continue;
+    const rows = docify.db.query<{ id: string; rowid: number }, (number | string)[]>(
+      `SELECT id, rowid FROM passages WHERE generation_id = ? AND id IN (${placeholders(hits.length)})`,
+    ).all(generation, ...hits);
+    const rowids = new Map(rows.map((r) => [r.id, r.rowid]));
+    for (const [position, id] of hits.entries()) {
+      const rowid = rowids.get(id);
+      if (rowid === undefined) return null;
+      candidates.push({ rowid, position });
+    }
+  }
+  // Each qmd file has its own term frequencies. Interleave local ranks and break ties with Docify's shared index.
+  const global = scope.generations.size > 1 && candidates.length > 1
+    ? new Map(lexicalRank(docify, query, [...scope.generations.keys()]).map((hit, rank) => [hit.rowid, rank]))
+    : new Map<number, number>();
+  return candidates.sort((a, b) => a.position - b.position || (global.get(a.rowid) ?? CANDIDATES) - (global.get(b.rowid) ?? CANDIDATES) || a.rowid - b.rowid)
+    .slice(0, limit).map(({ rowid }) => ({ rowid, score: 0 }));
+}
+
+async function qmdFor(docify: Docify, mode: Mode) {
+  if ((mode !== "lexical" && mode !== "combined") || docify.config.lexicalProvider !== "qmd") return null;
+  try {
+    return await loadQmdSearch();
+  } catch {
+    return null;
+  }
+}
+
 function vectorRank(docify: Docify, qv: Float32Array, gens: number[]) {
   const scored: { rowid: number; score: number }[] = [];
   for (const g of gens) {
@@ -521,10 +566,11 @@ export async function search(docify: Docify, input: SearchInput): Promise<Search
   const t0 = performance.now();
   const q = checkQuery(input, t0);
   const nonce = newNonce();
-  // Embed before the read snapshot: an await between choosing generations and reading
+  // Load search dependencies before the read snapshot: an await between choosing generations and reading
   // them would let a writer activate and garbage-collect them in between.
   await embedFor(docify, q);
-  const snapshot = docify.db.transaction(() => rankSnapshot(docify, q))();
+  const qmd = await qmdFor(docify, q.mode);
+  const snapshot = docify.db.transaction(() => rankSnapshot(docify, q, qmd))();
   return finishSearch(docify, q, snapshot, nonce);
 }
 
@@ -558,26 +604,35 @@ async function embedFor(docify: Docify, q: PreparedQuery) {
 type Snapshot = ReturnType<typeof rankSnapshot>;
 
 // Scope and ranking reads; the caller runs this inside a read transaction.
-function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, timings }: PreparedQuery) {
+function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, timings }: PreparedQuery, qmd: QmdSearch | null) {
   const scope = resolveScope(docify, input);
   if (scope.status) return { scope, gens: [] as number[], ranked: null, missingSymbol: null as string | null };
   const gens = [...scope.generations.keys()];
   const vectorGens = gens.filter((g) => scope.generations.get(g)!.generation.embedding_model === embeddingIdentity(docify.config));
   const graphGens = gens.filter((g) => scope.generations.get(g)!.generation.graph_status === "ok" || scope.generations.get(g)!.generation.graph_status === "partial");
   const tr = performance.now();
-  const lex = mode === "lexical" || mode === "combined" ? lexicalRank(docify, query, gens) : [];
+  let qmdHits: ReturnType<typeof qmdRank> = null;
+  const lexical = mode === "lexical" || mode === "combined";
+  if (lexical && docify.config.lexicalProvider === "qmd") {
+    if (qmd) qmdHits = qmdRank(docify, query, scope, qmd);
+    if (!qmdHits) scope.warnings.push(qmd
+      ? "qmd index unavailable for this scope; using built-in lexical search. Prepare the selected sources to build it."
+      : "qmd runtime unavailable; using built-in lexical search. Check the qmd installation.");
+  }
+  // qmd requires all terms; Docify also retrieves partial matches in questions.
+  const lex = lexical ? qmdHits?.length ? qmdHits : lexicalRank(docify, query, gens) : [];
   const vec = qv ? vectorRank(docify, qv, vectorGens) : [];
   const seedPassages = mode === "combined" ? [...lex.slice(0, 3), ...vec.slice(0, 3)].map((r) => r.rowid) : [];
   const gr = mode === "graph" || (mode === "combined" && graphWeight > 0) ? graphRank(docify, query, graphGens, seedPassages) : [];
   timings.rankMs = Math.round(performance.now() - tr);
   const lists: [string, { rowid: number; score: number }[]][] = [
-    ["lexical", lex],
+    [qmdHits?.length ? "qmd" : "lexical", lex],
     ["vector", vec],
     ["graph", gr],
   ];
   const fused = new Map<number, { score: number; via: string[] }>();
   for (const [name, list] of lists) {
-    const weight = mode !== "combined" ? 1 : name === "graph" ? graphWeight : name === "lexical" ? Math.max(0, docify.config.lexicalWeight) : 1;
+    const weight = mode !== "combined" ? 1 : name === "graph" ? graphWeight : name === "vector" ? 1 : Math.max(0, docify.config.lexicalWeight);
     if (!weight) continue;
     list.forEach((r, i) => {
       const e = fused.get(r.rowid) ?? { score: 0, via: [] };
@@ -798,11 +853,12 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
   const maxTokens = Math.max(200, Math.min(common.maxTokens ?? defaultBudget, 20000));
   const nonce = newNonce();
 
-  // Embeddings first (the only await), then every query ranks in one read transaction,
+  // Load search dependencies first, then every query ranks in one read transaction,
   // so all of them see the same generations and pins.
   const prepared = queries.map((query) => checkQuery({ ...common, query, maxTokens: MANY_INNER_BUDGET }, performance.now()));
   for (const q of prepared) await embedFor(docify, q);
-  const snapshots = docify.db.transaction(() => prepared.map((q) => rankSnapshot(docify, q)))();
+  const qmd = await qmdFor(docify, mode);
+  const snapshots = docify.db.transaction(() => prepared.map((q) => rankSnapshot(docify, q, qmd)))();
   const results = prepared.map((q, i) => finishSearch(docify, q, snapshots[i]!, newNonce()));
 
   // Warnings every query reported (scope warnings) are shown once at the top.

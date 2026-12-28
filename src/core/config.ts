@@ -58,6 +58,8 @@ export interface DocifyConfig {
   // Weight of lexical hits in combined fusion. Below 1, a page found only by words cannot push
   // vector hits down; 0.5 measured better with bge-m3 (docs/evaluation.md).
   lexicalWeight: number;
+  lexicalProvider: "builtin" | "qmd";
+  qmdCandidateLimit: number;
   graph: GraphProviderConfig | null;
   // How URL sources are fetched during prepare. "builtin" fetches pages directly; "crawl4ai" renders
   // each page through a Crawl4AI server at crawl4aiUrl (POST /crawl), for JavaScript-only docs.
@@ -180,6 +182,8 @@ export function defaultConfig(home: string, env: Env = process.env): DocifyConfi
     modelsDir: env.DOCIFY_MODELS_DIR ?? join(home, "models"),
     keepGenerations: 3,
     lexicalWeight: 1,
+    lexicalProvider: "builtin",
+    qmdCandidateLimit: 30,
     logAgentRequests: false,
   };
 }
@@ -207,6 +211,8 @@ export function withConfigFile(defaults: DocifyConfig, file: Record<string, unkn
   numberField("localMaxDocuments", config.localMaxDocuments, 0, Number.MAX_SAFE_INTEGER, true);
   numberField("localMaxTotalMb", config.localMaxTotalMb, 0, MAX_TOTAL_MB, true);
   numberField("gitTimeoutSeconds", config.gitTimeoutSeconds, 1, 3600);
+  lexicalProviderField(config.lexicalProvider);
+  numberField("qmdCandidateLimit", config.qmdCandidateLimit, 1, 30, true);
   // A string such as "false" is truthy, so anything but a boolean would turn logging on.
   if ("logAgentRequests" in file && typeof file.logAgentRequests !== "boolean") throw new ConfigError("logAgentRequests must be true or false", "logAgentRequests");
   return config;
@@ -230,6 +236,8 @@ export const EDITABLE_KEYS = [
   "strongVectorSim",
   "weakVectorSim",
   "lexicalWeight",
+  "lexicalProvider",
+  "qmdCandidateLimit",
   "graph",
   "keepGenerations",
   "crawlProvider",
@@ -389,6 +397,11 @@ function graphField(v: unknown): Partial<GraphProviderConfig> | null {
 }
 
 // Strict on purpose: a value of the wrong type or an unknown key is an error, never ignored.
+function lexicalProviderField(value: unknown): DocifyConfig["lexicalProvider"] {
+  if (value !== "builtin" && value !== "qmd") throw new ConfigError("lexicalProvider must be builtin or qmd", "lexicalProvider");
+  return value;
+}
+
 export function validateConfigPatch(input: unknown): ConfigPatch {
   if (!isPlainObject(input)) throw new ConfigError("settings must be a JSON object");
   const out: ConfigPatch = {};
@@ -432,6 +445,12 @@ export function validateConfigPatch(input: unknown): ConfigPatch {
         break;
       case "lexicalWeight":
         out.lexicalWeight = numberField(key, v, 0, 10);
+        break;
+      case "lexicalProvider":
+        out.lexicalProvider = lexicalProviderField(v);
+        break;
+      case "qmdCandidateLimit":
+        out.qmdCandidateLimit = numberField(key, v, 1, 30, true);
         break;
       case "keepGenerations":
         out.keepGenerations = numberField(key, v, 1, 100, true);

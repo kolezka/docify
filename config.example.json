@@ -8,6 +8,8 @@
   "embeddingTimeoutSeconds": 120,
   "strongVectorSim": 0.58,
   "weakVectorSim": 0.48,
+  "lexicalProvider": "builtin",
+  "qmdCandidateLimit": 30,
   "graph": {
     "backend": "openai",
     "model": "deepseek/deepseek-flash-nothink",
