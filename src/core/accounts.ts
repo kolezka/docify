@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ const QUERY_MAX_CHARS = 500;
 const KEY_NAME_MAX_CHARS = 60;
 // last_used_at is for people, not for audit: one write a minute per key is enough.
 const KEY_USE_STEP_MS = 60_000;
+const ACCOUNTS_BUSY_TIMEOUT_MS = 10_000;
 
 export type Role = "admin" | "member";
 export type UserStatus = "pending" | "active" | "disabled";
@@ -232,7 +233,7 @@ export class AccountStore {
     // Owner only, like logs.sqlite: the file names everyone who can sign in.
     chmodSync(file, 0o600);
     this.db.run("PRAGMA journal_mode = WAL");
-    this.db.run("PRAGMA busy_timeout = 10000");
+    this.db.run(`PRAGMA busy_timeout = ${ACCOUNTS_BUSY_TIMEOUT_MS}`);
     this.db.run("PRAGMA foreign_keys = ON");
     this.db.run(SCHEMA);
     this.db.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)", [String(ACCOUNTS_SCHEMA_VERSION)]);
@@ -557,8 +558,17 @@ export class AccountStore {
     const cutoff = this.iso(-KEY_USE_STEP_MS);
     const key = { id: key_id, name: key_name, prefix: hint, created_at: key_created_at, last_used_at };
     if (!last_used_at || last_used_at < cutoff) {
-      key.last_used_at = this.iso();
-      this.db.run(`UPDATE ${table} SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`, [key.last_used_at, key_id, cutoff]);
+      const usedAt = this.iso();
+      // REST authentication need not wait for a competing writer just to update the display timestamp.
+      if (kind === "api") this.db.run("PRAGMA busy_timeout = 0");
+      try {
+        this.db.run(`UPDATE ${table} SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`, [usedAt, key_id, cutoff]);
+        key.last_used_at = usedAt;
+      } catch (err) {
+        if (kind !== "api" || !(err instanceof SQLiteError) || err.code !== "SQLITE_BUSY") throw err;
+      } finally {
+        if (kind === "api") this.db.run(`PRAGMA busy_timeout = ${ACCOUNTS_BUSY_TIMEOUT_MS}`);
+      }
     }
     return { user, key };
   }

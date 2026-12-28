@@ -515,6 +515,16 @@ test("a member makes a personal MCP key, sees it once, and /mcp accepts it until
   expect((await call("/api/me/keys", alice)).data.keys).toEqual([]);
 });
 
+test("REST preserves browser sessions behind Basic auth, but an explicit invalid Bearer fails", async () => {
+  const { call, people } = await setup();
+  const { alice } = await people();
+  const status = (cookie: string, authorization: string) => call("/api/sources", cookie, "GET", undefined, { authorization }).then((result) => result.status);
+  expect(await status(alice, "Basic cHJveHk6dGVzdA==")).toBe(200);
+  expect(await status("", "Basic cHJveHk6dGVzdA==")).toBe(401);
+  expect(await status(alice, "Bearer")).toBe(401);
+  expect(await status(alice, "bEaReR invalid")).toBe(401);
+});
+
 test("personal API tokens authenticate REST requests without a session and can be revoked", async () => {
   const shared = "s".repeat(32);
   const { call, mcp, people, signIn, d } = await setup({ mcpClients: [{ name: "ci", token: shared }] });

@@ -34,15 +34,17 @@
 
   onMount(() => {
     void account.refresh();
-    return () => setCreateOpen(false);
+    return () => setCreateOpen(false, true);
   });
 
   function openCreate(kind: CredentialKind) {
     adding = { kind, name: "", creating: false, error: "", made: null, copied: "" };
   }
 
-  function setCreateOpen(open: boolean) {
+  function setCreateOpen(open: boolean, unmounting = false) {
     if (open || !adding) return;
+    // Closing before the response could discard the only copy of a token the server has already created.
+    if (!unmounting && adding.kind === "api" && adding.creating && !adding.made) return;
     adding.made = null;
     adding = null;
   }
@@ -248,7 +250,7 @@
           <input id="new-key-name" class={input({ invalid: !!adding.error, class: "mt-1.5" })} maxlength="60" autocomplete="off" spellcheck="false" placeholder={isApi ? "Search script" : "Work laptop"} aria-invalid={!!adding.error} aria-describedby="new-key-hint" bind:value={adding.name} oninput={() => { if (adding) adding.error = ""; }} disabled={adding.creating} />
           <p id="new-key-hint" class={cn("mt-1.5 min-h-4 text-[12px] leading-4", adding.error ? "font-medium text-bad" : "text-muted-foreground")} role={adding.error ? "alert" : undefined}>{adding.error}</p>
           <div class="mt-4 flex justify-end gap-2">
-            <Dialog.Close type="button" class={buttonVariants({ variant: "outline" })}>Cancel</Dialog.Close>
+            <Dialog.Close type="button" class={buttonVariants({ variant: "outline" })} disabled={isApi && adding.creating}>Cancel</Dialog.Close>
             <button type="submit" class={buttonVariants({ variant: "default" })} disabled={!adding.name.trim() || adding.creating}>{adding.creating ? "Creating…" : isApi ? "Create Token" : "Create Key"}</button>
           </div>
         </form>

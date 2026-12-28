@@ -294,6 +294,22 @@ test("API tokens outlive sessions and store reopen, but removal and access-rule 
   expect(restarted.userForKey(newToken, "api")).toBeNull();
 });
 
+test("an API token authenticates while another SQLite connection holds the writer lock", () => {
+  const { home, store } = open();
+  const user = store.signIn(boss).user;
+  const { token } = store.createKey(user.id, "integration", "api");
+  using writer = new Database(join(home, ACCOUNTS_FILE));
+  writer.run("BEGIN IMMEDIATE");
+  try {
+    expect(store.userForKey(token, "api")?.user.id).toBe(user.id);
+    expect(store.listKeys(user.id, "api")[0]!.last_used_at).toBeNull();
+  } finally {
+    writer.run("ROLLBACK");
+  }
+  expect(store.userForKey(token, "api")?.user.id).toBe(user.id);
+  expect(store.listKeys(user.id, "api")[0]!.last_used_at).not.toBeNull();
+});
+
 test("a key needs a name, names are unique per person, and ten keys is the limit", () => {
   const { store } = open();
   const a = store.signIn(boss).user;

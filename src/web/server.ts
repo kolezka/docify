@@ -201,7 +201,7 @@ export async function startServer(port: number, opts: StartServerOptions = {}) {
     if (store && req.headers.get("sec-fetch-site") === "cross-site") return json({ error: "cross-site request refused", code: "forbidden" }, 403);
     if (access !== "open" && store) {
       // An explicit bearer on a REST route never falls back to the browser's identity.
-      const usesToken = allowApiToken && req.headers.has("authorization");
+      const usesToken = allowApiToken && /^Bearer(?:\s|$)/i.test(req.headers.get("authorization") ?? "");
       const user = usesToken ? store.userForKey(bearerToken(req), "api")?.user : store.userForSession(cookieOf(req, SESSION_COOKIE));
       if (!user) {
         if (usesToken) return Response.json({ error: "missing or wrong API token", code: "unauthorized" }, {
