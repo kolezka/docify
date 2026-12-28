@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "docify",
   "version": "0.7.0",
-  "description": "Search documentation prepared by a Docify service, with cited, token-bounded excerpts.",
+  "description": "Explore documentation groups and search a Docify service for cited, token-bounded excerpts.",
   "license": "UNLICENSED",
   "keywords": [
     "documentation",
