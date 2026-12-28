@@ -681,7 +681,7 @@ The tests use no network and no LLM, but most need the bge-small model from `doc
 | `DOCIFY_MCP_RATE`, `DOCIFY_MCP_IP_RATE` | MCP limits per client and per IP (default `60/min`, `120/min`) |
 | `DOCIFY_TRUST_PROXY` | `1` takes the client IP from `X-Forwarded-For`; only behind a proxy |
 | `LITELLM_BASE_URL`, `LITELLM_API_KEY` | Graph provider and `openai` embeddings, by default |
-| `DOCIFY_OPIK_URL` | Optional Opik server, such as `http://127.0.0.1:5173`. Each summary request is sent there with its prompt (including the documentation sample) and answer, each `openai` embedding request with its sizes only. Graphify calls are not traced. A failed export never fails the call |
+| `DOCIFY_OPIK_URL` | Optional Opik server, such as `http://127.0.0.1:5173`. Each summary request is sent there with its prompt (including the documentation sample) and answer, each `openai` or `ollama` embedding request with its sizes only. Graphify calls are not traced. A failed export never fails the call |
 | `DOCIFY_OPIK_PROJECT` | Opik project name (default `docify`) |
 | `DOCIFY_MCP_URL` | DSH client endpoint; defaults to `http://127.0.0.1:4747/mcp` |
 | `DOCIFY_MCP_TOKEN` | DSH client bearer token: a personal key from the Account view, or one token in the service's `DOCIFY_MCP_TOKENS` |
