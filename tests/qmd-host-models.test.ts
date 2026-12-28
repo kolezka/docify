@@ -48,7 +48,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
   });
   try {
     writeDocs(docs, {
-      "exact.md": "# Quartz beacon\n\nQuartz beacon guides ships safely.\n",
+      "exact.md": "# Quartz beacon\n\nQuartz beacon guides ships safely. Check the light before heading home. Write down the time in the log.\n",
       "alternate.md": "# Backup\n\nThe quartz beacon flashes every minute.\n",
       "symbol.md": "# Exact API\n\n`Beacon.scan` reads the quartz beacon.\n",
     });
@@ -118,7 +118,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
 
     // At a tight budget the failure warning cannot crowd out retrieved excerpts.
     behavior = "failure";
-    const tightInput = { ...input, maxTokens: 214 };
+    const tightInput = { ...input, maxTokens: 200 };
     const endpoint = process.env[ENV]!;
     // The response nonce also costs tokens; compare the two runs with the same nonce.
     const random = spyOn(crypto, "getRandomValues").mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
@@ -135,6 +135,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
       expect(tight.hits).toEqual(tightBaseline.hits);
       expect(tight.warnings).toContain("Host reranker unavailable; using the original search ranking.");
       expect(tight.tokens).toBeLessThanOrEqual(tightInput.maxTokens);
+      expect(tight.text).not.toContain("Host reranker unavailable");
     } finally {
       random.mockRestore();
     }
