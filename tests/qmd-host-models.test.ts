@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { describeConfig } from "../src/core/config.ts";
+import { rerankWithTei } from "../src/core/rerank.ts";
 import { search, searchMany } from "../src/core/search.ts";
 import { newDocify, tempDir, writeDocs } from "./helpers.ts";
 
@@ -11,7 +12,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
   delete process.env[ENV];
   const embeddings: { model: string; input: string[] }[] = [];
   const reranks: { query: string; texts: string[]; raw_scores: boolean; truncate: boolean }[] = [];
-  let behavior: "rank" | "failure" | "duplicate" | "redirect" = "rank";
+  let behavior: "rank" | "failure" | "duplicate" | "redirect" | "oversize" = "rank";
   let redirected = 0;
   const host = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -27,6 +28,7 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
           reranks.push(body);
           if (behavior === "failure") return new Response("PRIVATE-BODY", { status: 503 });
           if (behavior === "redirect") return new Response(null, { status: 307, headers: { Location: "/unexpected-target" } });
+          if (behavior === "oversize") return Response.json(body.texts.map((_, index) => ({ index, score: index, padding: " ".repeat(17_000) })));
           return Response.json(body.texts.map((text, index) => ({ index: behavior === "duplicate" ? 0 : index, score: text.includes("flashes") ? 1 : 0 })).reverse());
         }
         case "/unexpected-target":
@@ -84,13 +86,27 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     expect(symbol.hits[0]?.via).toContain("symbol");
     expect(reranks.at(-1)?.texts.join("\n")).not.toContain("Beacon.scan");
     const batch = await searchMany(docify, { ...input, queries: [input.query, "Beacon.scan quartz beacon"] });
-    expect(batch.hits[0]?.citation.document).toBe("alternate.md");
-    expect(reranks).toHaveLength(4);
+    expect(batch.hits.find((hit) => hit.via.includes("tei#1"))?.citation.document).toBe("alternate.md");
+    expect(reranks.at(-1)?.texts.join("\n")).not.toContain("Beacon.scan");
+    expect(reranks).toHaveLength(3);
+
+    const unicode = await search(docify, { ...input, query: "配置" });
+    expect(unicode.status).toBe("ok");
+    expect(unicode.hits.length).toBeGreaterThan(1);
+    expect(reranks).toHaveLength(3);
+    docify.config.lexicalProvider = "builtin";
+    const builtinOnly = docify.addSource({ kind: "local", library: "builtin-only", locator: outside });
+    await docify.prepare(builtinOnly.id);
+    docify.config.lexicalProvider = "hybrid";
+    const unprepared = await search(docify, { ...input, sources: [source.id, builtinOnly.id] });
+    expect(unprepared.status).toBe("ok");
+    expect(unprepared.warnings.join(" ")).toContain("qmd index unavailable");
+    expect(reranks).toHaveLength(3);
 
     for (const mode of ["lexical", "vector", "graph"] as const) await search(docify, { ...input, mode });
     expect((await search(docify, { ...input, query: "Missing.symbol quartz beacon" })).status).toBe("no_match");
-    expect(reranks).toHaveLength(4);
-    for (const bad of ["failure", "duplicate", "redirect"] as const) {
+    expect(reranks).toHaveLength(3);
+    for (const bad of ["failure", "duplicate", "redirect", "oversize"] as const) {
       behavior = bad;
       const fallback = await search(docify, input);
       expect(fallback.hits).toEqual(baseline.hits);
@@ -98,9 +114,35 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
       expect(fallback.text).not.toContain("PRIVATE-BODY");
     }
     expect(redirected).toBe(0);
+    expect(reranks).toHaveLength(7);
+
+    // At a tight budget the failure warning cannot crowd out retrieved excerpts.
+    behavior = "failure";
+    const tightInput = { ...input, maxTokens: 214 };
+    const endpoint = process.env[ENV]!;
+    // The response nonce also costs tokens; compare the two runs with the same nonce.
+    const random = spyOn(crypto, "getRandomValues").mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
+      if (array instanceof Uint32Array) array[0] = 0x12345678;
+      return array;
+    });
+    try {
+      delete process.env[ENV];
+      const tightBaseline = await search(docify, tightInput);
+      process.env[ENV] = endpoint;
+      const tight = await search(docify, tightInput);
+      expect(tightBaseline.hits).toHaveLength(2);
+      expect(tight.status).toBe(tightBaseline.status);
+      expect(tight.hits).toEqual(tightBaseline.hits);
+      expect(tight.warnings).toContain("Host reranker unavailable; using the original search ranking.");
+      expect(tight.tokens).toBeLessThanOrEqual(tightInput.maxTokens);
+    } finally {
+      random.mockRestore();
+    }
+    expect(reranks.at(-1)?.texts).toHaveLength(2);
+    expect(reranks).toHaveLength(8);
     docify.config.lexicalProvider = "builtin";
     await search(docify, input);
-    expect(reranks).toHaveLength(7);
+    expect(reranks).toHaveLength(8);
   } finally {
     if (previous === undefined) delete process.env[ENV];
     else process.env[ENV] = previous;
@@ -109,3 +151,19 @@ test("qmd Combined reuses host vectors and reranks only in-scope candidates thro
     for (const dir of [home, docs, outside]) rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("TEI payload stays valid Unicode at the request size boundary", async () => {
+  const host = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const { query, texts } = await req.json() as { query: string; texts: string[] };
+      if (!query.isWellFormed() || texts.some((text) => !text.isWellFormed())) return new Response("invalid Unicode", { status: 400 });
+      return Response.json([{ index: 0, score: 0.1 }, { index: 1, score: 0.9 }]);
+    },
+  });
+  try {
+    expect(await rerankWithTei(host.url.origin, "x".repeat(3999) + "😀", ["hello\ud800", "world"], 1000)).toEqual([1, 0]);
+  } finally {
+    await host.stop(true);
+  }
+});

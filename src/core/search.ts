@@ -108,7 +108,7 @@ const STOP = new Set(
 );
 const RRF_K = 60;
 const CANDIDATES = 30;
-const RERANK_CANDIDATES = 10;
+const RERANK_WARNING = "Host reranker unavailable; using the original search ranking.";
 // Evidence tiers (docs/evaluation.md). Vector similarity alone does not separate
 // paraphrases from unrelated questions on the fixture corpus, so the middle tier
 // returns hits with a caveat instead of hiding them. The similarity thresholds are
@@ -574,7 +574,16 @@ export async function search(docify: Docify, input: SearchInput): Promise<Search
   await embedFor(docify, q);
   const qmd = await qmdFor(docify, q.mode);
   const snapshot = docify.db.transaction(() => rankSnapshot(docify, q, qmd))();
-  return finishSearch(docify, q, snapshot, nonce);
+  const result = finishSearch(docify, q, snapshot, nonce);
+  const endpoint = rerankEndpoint(q.mode, snapshot);
+  if (!endpoint) return result;
+  const start = performance.now();
+  const reordered = await rerankHits(endpoint, result.query, result.hits, rerankDeadline(t0));
+  if (reordered === undefined) return result;
+  const timings = { ...result.timings, rerankMs: Math.round(performance.now() - start), totalMs: Math.round(performance.now() - t0) };
+  const warnings = reordered === null ? [...result.warnings, RERANK_WARNING] : result.warnings;
+  const candidate = finalize({ ...result, warnings, hits: reordered ?? result.hits, timings }, result.maxTokens, nonce);
+  return candidate.hits.length === result.hits.length ? candidate : { ...result, timings, warnings };
 }
 
 interface PreparedQuery {
@@ -667,41 +676,42 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   const order = [...fused].sort((a, b) => b[1].score - a[1].score);
   const passages = loadPassages(docify, order.slice(0, CANDIDATES).map(([rowid]) => rowid), gens);
-  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdReady: qmdHits !== null, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdContributed: !!qmdHits?.length && lexicalWeight > 0, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
 }
 
-type Ranked = NonNullable<Snapshot["ranked"]>;
+function rerankEndpoint(mode: Mode, snapshot: Snapshot): string | undefined {
+  return mode === "combined" && snapshot.ranked?.qmdContributed ? process.env[QMD_RERANK_URL_ENV]?.trim() || undefined : undefined;
+}
 
-async function rerankOrder(query: string, ranked: Ranked, warnings: string[], timings: Record<string, number>) {
-  const endpoint = process.env[QMD_RERANK_URL_ENV]?.trim();
-  if (!endpoint || !ranked.qmdReady) return ranked.order;
-  // Keep exact API symbol results in their original slots and never send them to the reranker.
-  const candidates = ranked.order.slice(0, RERANK_CANDIDATES).flatMap((hit, position) => {
-    const p = ranked.passages.get(hit[0]);
-    if (!p || hit[1].via.includes("symbol")) return [];
-    return [{ hit, position, text: p.text }];
-  });
-  if (candidates.length < 2) return ranked.order;
-  const start = performance.now();
+function rerankDeadline(start: number): number {
+  // Share one deadline across a batch and leave room below the hosted HTTP idle timeout.
+  return Math.min(performance.now() + 5_000, start + 8_000);
+}
+
+// Reorder only excerpts that already fit. Exact API matches stay in their original slots
+// and are never sent to the reranker. The batch caller can reserve slots for other queries.
+async function rerankHits<T extends SearchHit>(endpoint: string, query: string, hits: T[], deadline: number, owns = (_hit: T) => true): Promise<T[] | null | undefined> {
+  const candidates = hits.flatMap((hit, position) => owns(hit) && !hit.via.includes("symbol") ? [{ hit, position }] : []);
+  if (candidates.length < 2) return undefined;
+  const timeoutMs = Math.floor(deadline - performance.now());
+  if (timeoutMs < 1) return null;
   try {
-    const indices = await rerankWithTei(endpoint, query, candidates.map((candidate) => candidate.text));
-    const order = [...ranked.order];
+    const indices = await rerankWithTei(endpoint, query, candidates.map(({ hit }) => hit.excerpt), timeoutMs);
+    const order = [...hits];
     for (const [position, index] of indices.entries()) {
-      const [rowid, entry] = candidates[index]!.hit;
-      order[candidates[position]!.position] = [rowid, { ...entry, via: [...entry.via, `tei#${position + 1}`] }];
+      const { hit } = candidates[index]!;
+      const slot = candidates[position]!.position;
+      order[slot] = { ...hit, rank: hits[slot]!.rank, via: [...hit.via, `tei#${position + 1}`] };
     }
     return order;
   } catch {
     // Error bodies and endpoint values can contain private text or deployment details.
-    warnings.push("Host reranker unavailable; using the original search ranking.");
-    return ranked.order;
-  } finally {
-    timings.rerankMs = Math.round(performance.now() - start);
+    return null;
   }
 }
 
-// Evidence gate, optional host reranking, packing and rendering. Reads nothing from the store.
-async function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: PreparedQuery, snapshot: Snapshot, nonce: string): Promise<SearchResult> {
+// Evidence gate, packing and rendering. Reads nothing from the store.
+function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: PreparedQuery, snapshot: Snapshot, nonce: string): SearchResult {
   const scope = snapshot.scope;
   const base = {
     query,
@@ -744,11 +754,10 @@ async function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t
   const hits: SearchHit[] = [];
   let omitted = 0;
   if (evidence) {
-    const order = mode === "combined" ? await rerankOrder(query, ranked, base.warnings, timings) : ranked.order;
     const fixed = renderText({ status: "ok", hits: [], warnings: base.warnings, omitted: 99, notIndexed: base.notIndexed, availableVersions: undefined }, 99999, nonce);
     let used = countTokens(fixed);
     let truncatedOnce = false;
-    for (const [rowid, f] of order) {
+    for (const [rowid, f] of ranked.order) {
       const p = ranked.passages.get(rowid);
       if (!p) {
         omitted++;
@@ -795,8 +804,18 @@ async function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t
   return finalize({ ...base, status, hits, omitted, timings }, maxTokens, nonce);
 }
 
-// Renders the text agents receive and enforces the budget on it: lower-ranked hits go
-// first, then warnings. The count is part of the text, so it is iterated to a fixed point.
+// The count is part of the text, so it is iterated to a fixed point.
+function renderCounted(render: (tokens: number) => string) {
+  let tokens = countTokens(render(0));
+  let text = render(tokens);
+  for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
+    tokens = countTokens(text);
+    text = render(tokens);
+  }
+  return { tokens, text };
+}
+
+// Enforces the budget on the text agents receive: lower-ranked hits go first, then warnings.
 function finalize<T extends Renderable & { status: SearchStatus }>(draft: T, maxTokens: number, nonce: string): T & { tokens: number; text: string } {
   const hits = [...draft.hits];
   const kept = [...draft.warnings];
@@ -804,12 +823,7 @@ function finalize<T extends Renderable & { status: SearchStatus }>(draft: T, max
   let droppedWarnings = 0;
   for (;;) {
     const d = { ...draft, hits, omitted, warnings: droppedWarnings ? [...kept, `${droppedWarnings} more warnings omitted to stay within the token budget`] : kept };
-    let tokens = countTokens(renderText(d, 0, nonce));
-    let text = renderText(d, tokens, nonce);
-    for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
-      tokens = countTokens(text);
-      text = renderText(d, tokens, nonce);
-    }
+    const { tokens, text } = renderCounted((count) => renderText(d, count, nonce));
     if (tokens <= maxTokens || (!hits.length && !kept.length)) return { ...d, tokens, text };
     if (hits.length) {
       hits.pop();
@@ -891,6 +905,7 @@ function renderMany(r: ManyDraft, tokens: number, nonce: string): string {
 // tokens then go round-robin by rank across queries, so every query gets a fair start before
 // the strongest overall leftovers. Status lines are per query and never merged.
 export async function searchMany(docify: Docify, input: SearchManyInput): Promise<SearchManyResult> {
+  const t0 = performance.now();
   const { queries: raw, budgetSplit = "equal", ...common } = input;
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_QUERIES) throw new DocifyError("invalid_input", `queries must hold 1 to ${MAX_QUERIES} items`);
   const queries = raw.map((q) => String(q ?? "").trim());
@@ -908,7 +923,7 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
   for (const q of prepared) await embedFor(docify, q);
   const qmd = await qmdFor(docify, mode);
   const snapshots = docify.db.transaction(() => prepared.map((q) => rankSnapshot(docify, q, qmd)))();
-  const results = await Promise.all(prepared.map((q, i) => finishSearch(docify, q, snapshots[i]!, newNonce())));
+  const results = prepared.map((q, i) => finishSearch(docify, q, snapshots[i]!, newNonce()));
 
   // Warnings every query reported (scope warnings) are shown once at the top.
   const shared = results[0]!.warnings.filter((w) => results.every((r) => r.warnings.includes(w)));
@@ -990,13 +1005,32 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
       for (const q of draft.queries) q.warnings = [];
       draft.warnings.push(`${n} per-query warnings omitted to stay within the token budget`);
     }
-    let tokens = countTokens(renderMany(draft, 0, nonce));
-    let text = renderMany(draft, tokens, nonce);
-    for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
-      tokens = countTokens(text);
-      text = renderMany(draft, tokens, nonce);
+    const { tokens, text } = renderCounted((count) => renderMany(draft, count, nonce));
+    if (tokens <= maxTokens) {
+      const original = { ...draft, mode, maxTokens, tokens, tokenizer: TOKENIZER, text };
+      const endpoints = snapshots.map((snapshot) => rerankEndpoint(mode, snapshot));
+      if (!endpoints.some(Boolean)) return original;
+      const deadline = rerankDeadline(t0);
+      const exact = new Set(results.flatMap((r) => r.hits.filter((hit) => hit.via.includes("symbol")).map((hit) => hit.id)));
+      let ordered = hits;
+      const failed: number[] = [];
+      // One shared excerpt has one displayed rank. The first eligible query owns its slot.
+      for (const [i, endpoint] of endpoints.entries()) {
+        if (!endpoint) continue;
+        const reordered = await rerankHits(endpoint, results[i]!.query, ordered, deadline, (hit) => !exact.has(hit.id) && hit.queries.find((q) => endpoints[q - 1]) === i + 1);
+        if (reordered === null) failed.push(i);
+        else if (reordered) ordered = reordered;
+      }
+      if (ordered === hits && !failed.length) return original;
+      const candidate = { ...draft, hits: ordered, queries: draft.queries.map((q, i) => ({
+        ...q,
+        hits: ordered.filter((hit) => hit.queries.includes(i + 1)).map((hit) => hit.rank),
+        warnings: failed.includes(i) ? [...q.warnings, RERANK_WARNING] : q.warnings,
+      })) };
+      const rendered = renderCounted((count) => renderMany(candidate, count, nonce));
+      if (rendered.tokens <= maxTokens) return { ...original, ...candidate, ...rendered };
+      return { ...original, queries: original.queries.map((q, i) => failed.includes(i) ? { ...q, warnings: [...q.warnings, RERANK_WARNING] } : q) };
     }
-    if (tokens <= maxTokens) return { ...draft, mode, maxTokens, tokens, tokenizer: TOKENIZER, text };
     if (hits.length) hits.pop();
     else if (dropped < shared.length) dropped++;
     else if (!dropQueryWarnings && results.some((r) => r.warnings.some((w) => !shared.includes(w)))) dropQueryWarnings = true;
