@@ -61,15 +61,16 @@
     { value: "crawl4ai", label: "Crawl4AI server" },
   ];
   const lexicalProviders = [
-    { value: "builtin", label: "Built-in" },
-    { value: "qmd", label: "qmd" },
+    { value: "builtin", label: "Built-in", detail: "The default. Uses Docify’s text index and can match some words when not all are present. No qmd installation or extra index." },
+    { value: "qmd", label: "qmd", detail: "Ranks full word matches with qmd. Uses Built-in if qmd, the required indexes, or full matches are missing." },
+    { value: "hybrid", label: "Built-in + qmd", detail: "Runs both text rankings, combines them, and shows each passage once. Adds an index and extra search work. Uses Built-in alone when qmd cannot contribute." },
   ] as const;
   const ICONS = { embeddings: Box, search: Gauge, crawling: Globe, local: FolderOpen, graph: Network, storage: HardDrive, repositories: GitBranch, environment: Terminal, pins: Pin, backup: Archive } as const;
 
   // One section at a time; the first five fit the segmented control, the rest sit behind "More".
   const SECTIONS = [
     { id: "embeddings", title: "Embeddings", description: "How documents and queries are turned into vectors. Applies to the next preparation and to vector search." },
-    { id: "search", title: "Search Quality", description: "Evidence thresholds and fusion weight. Measured values are in docs/evaluation.md." },
+    { id: "search", title: "Search Quality", description: "Text ranking, evidence thresholds, and fusion weight. Measured values are in docs/evaluation.md." },
     { id: "crawling", title: "Web Crawling", description: "How URL and repository sources are fetched when preparing. Local folders are always read from disk." },
     { id: "local", title: "Local Sources", description: "Limits for local folders. A folder over a limit fails to prepare and the previous version keeps serving. Changes apply on the next preparation." },
     { id: "graph", title: "Semantic Graph", description: "Optional Graphify knowledge graph built while preparing. It calls an LLM through the variables below." },
@@ -198,7 +199,7 @@
     const out: Record<string, unknown> = {};
     if (!form || !desc) return out;
     for (const key of SCALAR_KEYS) {
-      if (key === "qmdCandidateLimit" && form.lexicalProvider !== "qmd") continue;
+      if (key === "qmdCandidateLimit" && form.lexicalProvider === "builtin") continue;
       if (form[key] !== desc.values[key]) out[key] = form[key];
     }
     for (const key of ["maxPages", "maxDepth"] as const) if (form[key] !== desc.values[key]) out[key] = form[key];
@@ -223,7 +224,7 @@
       if (typeof form[key] !== "number" || Number.isNaN(form[key])) e[key] = "enter a number";
     }
     for (const [key, min, max] of [["maxPages", 1, 100000], ["maxDepth", 0, 1000], ["qmdCandidateLimit", 1, 30]] as const) {
-      if (key === "qmdCandidateLimit" && form.lexicalProvider !== "qmd") continue;
+      if (key === "qmdCandidateLimit" && form.lexicalProvider === "builtin") continue;
       if (!Number.isSafeInteger(form[key]) || form[key] < min || form[key] > max) e[key] = `enter a whole number from ${min} to ${max}`;
     }
     if (!Number.isSafeInteger(form.maxTotalMb) || form.maxTotalMb < 0 || form.maxTotalMb > Math.floor(Number.MAX_SAFE_INTEGER / 1_000_000)) e.maxTotalMb = "enter a whole number, 0 for no limit";
@@ -541,15 +542,15 @@
             {#if remoteEmbeddings && form.embeddingProvider !== "openai"}{@render warnLine("Every search sends the query to this server.")}{/if}
           {:else if section === "search"}
             <Group title="Lexical search">
-              <Row label="Lexical provider" sub="qmd requires the optional runtime and prepared indexes. Otherwise Docify uses built-in search.">
-                <Select.Root type="single" value={form.lexicalProvider} onValueChange={(v) => { if (form && (v === "builtin" || v === "qmd")) form.lexicalProvider = v; }} items={[...lexicalProviders]}>
+              <Row label="Lexical provider" sub="Changes text ranking, not the embedding provider. Compare the options below.">
+                <Select.Root type="single" value={form.lexicalProvider} onValueChange={(v) => { const selected = lexicalProviders.find((o) => o.value === v); if (form && selected) form.lexicalProvider = selected.value; }} items={[...lexicalProviders]}>
                   <Select.Trigger class="w-[200px]" aria-label="Lexical provider"><span class="min-w-0 flex-1 truncate text-left">{lexicalProviders.find((o) => o.value === form?.lexicalProvider)?.label}</span></Select.Trigger>
                   <Select.Content>
                     {#each lexicalProviders as o (o.value)}<Select.Item value={o.value} label={o.label} />{/each}
                   </Select.Content>
                 </Select.Root>
               </Row>
-              {#if form.lexicalProvider === "qmd"}
+              {#if form.lexicalProvider !== "builtin"}
                 {@render field(form, "qmdCandidateLimit", "qmd candidate limit", { sub: "Maximum passages qmd can contribute before ranking and budget limits", number: true, min: "1", max: "30", step: "1", width: "w-28" })}
               {/if}
             </Group>
@@ -559,6 +560,20 @@
             </Group>
             <Group title="Fusion">
               {@render field(form, "lexicalWeight", "Lexical weight", { sub: "Weight of word matches in combined search", number: true, min: "0", step: "0.1", width: "w-28" })}
+            </Group>
+            <Group title="Compare lexical providers" hint="Both qmd options need the optional qmd package and prepared qmd indexes. Run Prepare for the sources you want to use. Switching between qmd options reuses existing qmd indexes.">
+              <dl class="divide-y divide-border">
+                {#each lexicalProviders as option (option.value)}
+                  <div class="grid gap-1 px-4 py-3 text-[13px] sm:grid-cols-[9rem_1fr] sm:gap-4">
+                    <dt class="font-medium">{option.label}</dt>
+                    <dd class="text-muted-foreground">{option.detail}</dd>
+                  </div>
+                {/each}
+                <div class="grid gap-1 px-4 py-3 text-[13px] sm:grid-cols-[9rem_1fr] sm:gap-4">
+                  <dt class="font-medium">Embeddings</dt>
+                  <dd class="text-muted-foreground">Prepare creates missing document embeddings with the provider in Embeddings settings, regardless of the option above. Combined and Vector search also embed the query; Lexical and Graph do not. Docify does not use qmd’s embedding models.</dd>
+                </div>
+              </dl>
             </Group>
           {:else if section === "crawling"}
             <Group title="Default crawler" hint="Used for URL sources without their own crawler selection.">

@@ -58,7 +58,7 @@ export interface DocifyConfig {
   // Weight of lexical hits in combined fusion. Below 1, a page found only by words cannot push
   // vector hits down; 0.5 measured better with bge-m3 (docs/evaluation.md).
   lexicalWeight: number;
-  lexicalProvider: "builtin" | "qmd";
+  lexicalProvider: "builtin" | "qmd" | "hybrid";
   qmdCandidateLimit: number;
   graph: GraphProviderConfig | null;
   // How URL sources are fetched during prepare. "builtin" fetches pages directly; "crawl4ai" renders
@@ -398,7 +398,7 @@ function graphField(v: unknown): Partial<GraphProviderConfig> | null {
 
 // Strict on purpose: a value of the wrong type or an unknown key is an error, never ignored.
 function lexicalProviderField(value: unknown): DocifyConfig["lexicalProvider"] {
-  if (value !== "builtin" && value !== "qmd") throw new ConfigError("lexicalProvider must be builtin or qmd", "lexicalProvider");
+  if (value !== "builtin" && value !== "qmd" && value !== "hybrid") throw new ConfigError("lexicalProvider must be builtin, qmd or hybrid", "lexicalProvider");
   return value;
 }
 

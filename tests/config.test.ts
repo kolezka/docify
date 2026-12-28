@@ -35,7 +35,9 @@ test("qmd settings default to built-in search and are validated in the API and c
   expect(loadConfig(home)).toMatchObject({ lexicalProvider: "builtin", qmdCandidateLimit: 30 });
   expect(saveConfig(home, { lexicalProvider: "qmd", qmdCandidateLimit: 7 })).toMatchObject({ lexicalProvider: "qmd", qmdCandidateLimit: 7 });
   expect(loadConfig(home)).toMatchObject({ lexicalProvider: "qmd", qmdCandidateLimit: 7 });
-  rejects(() => validateConfigPatch({ lexicalProvider: "remote" }), "lexicalProvider", /builtin or qmd/);
+  expect(saveConfig(home, { lexicalProvider: "hybrid" })).toMatchObject({ lexicalProvider: "hybrid", qmdCandidateLimit: 7 });
+  expect(loadConfig(home)).toMatchObject({ lexicalProvider: "hybrid", qmdCandidateLimit: 7 });
+  rejects(() => validateConfigPatch({ lexicalProvider: "remote" }), "lexicalProvider", /builtin, qmd or hybrid/);
   rejects(() => validateConfigPatch({ qmdCandidateLimit: 31 }), "qmdCandidateLimit", /between 1 and 30/);
   writeFileSync(join(home, "config.json"), '{"qmdCandidateLimit": 1.5}');
   rejects(() => loadConfig(home), "qmdCandidateLimit", /whole number/);
