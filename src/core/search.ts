@@ -10,6 +10,7 @@ import { inventoryCursor, pathInventory } from "./path-inventory.ts";
 import { readNormalizedSnapshot, readSnapshotFile, snapshotRel } from "./snapshot-file.ts";
 import { sha256 } from "./hash.ts";
 import { hasQmdIndex, loadQmdSearch, type QmdSearch } from "./qmd.ts";
+import { rerankWithTei } from "./rerank.ts";
 import { isAbsolute, join, relative } from "node:path";
 
 export type Mode = "lexical" | "vector" | "graph" | "combined";
@@ -106,6 +107,8 @@ const STOP = new Set(
 );
 const RRF_K = 60;
 const CANDIDATES = 30;
+const RERANK_WARNING = "Host reranker unavailable; using the original search ranking.";
+const RERANK_SHORT_WARNING = "TEI fallback";
 // Evidence tiers (docs/evaluation.md). Vector similarity alone does not separate
 // paraphrases from unrelated questions on the fixture corpus, so the middle tier
 // returns hits with a caveat instead of hiding them. The similarity thresholds are
@@ -285,17 +288,18 @@ function placeholders(n: number) {
   return Array.from({ length: n }, () => "?").join(",");
 }
 
-function exactSymbolHits(docify: Docify, query: string, gens: number[]): number[] {
+function exactSymbolHits(docify: Docify, query: string, gens: number[], candidates?: number[]): number[] {
   const { symbols } = queryTerms(query);
   const full = symbols.filter((s) => !s.startsWith("m_"));
-  if (!full.length || !gens.length) return [];
+  if (!full.length || !gens.length || candidates?.length === 0) return [];
   const terms = [...full.map((s) => `symbols:"${s}"`), ...methodTokens(query).map((m) => `heading:"${m.slice(2)}"`)];
   return docify.db
     .query<{ rowid: number }, (string | number)[]>(
       `SELECT f.rowid AS rowid FROM passages_fts f JOIN passages p ON p.rowid = f.rowid
-       WHERE passages_fts MATCH ? AND p.generation_id IN (${placeholders(gens.length)}) ORDER BY bm25(passages_fts, 4.0, 1.0, 8.0) LIMIT 3`,
+       WHERE passages_fts MATCH ? AND p.generation_id IN (${placeholders(gens.length)}) ${candidates
+         ? `AND f.rowid IN (${placeholders(candidates.length)})` : "ORDER BY bm25(passages_fts, 4.0, 1.0, 8.0) LIMIT 3"}`,
     )
-    .all(terms.join(" OR "), ...gens)
+    .all(terms.join(" OR "), ...gens, ...(candidates ?? []))
     .map((r) => r.rowid);
 }
 
@@ -571,7 +575,21 @@ export async function search(docify: Docify, input: SearchInput): Promise<Search
   await embedFor(docify, q);
   const qmd = await qmdFor(docify, q.mode);
   const snapshot = docify.db.transaction(() => rankSnapshot(docify, q, qmd))();
-  return finishSearch(docify, q, snapshot, nonce);
+  const result = finishSearch(docify, q, snapshot, nonce);
+  const endpoint = rerankEndpoint(docify, q.mode, snapshot);
+  if (!endpoint) return result;
+  const start = performance.now();
+  const reordered = await rerankHits(endpoint, result.query, result.hits, rerankDeadline(t0), (hit) => !snapshot.ranked!.exactIds.has(hit.id));
+  if (reordered === undefined) return result;
+  const timings = { ...result.timings, rerankMs: Math.round(performance.now() - start), totalMs: Math.round(performance.now() - t0) };
+  const hits = reordered ?? result.hits;
+  const notices = reordered === null ? [RERANK_WARNING, RERANK_SHORT_WARNING, ""] : [""];
+  const warnings = reordered === null ? [...result.warnings, RERANK_WARNING] : result.warnings;
+  for (const notice of notices) {
+    const rendered = renderCounted((count) => renderText({ ...result, hits, warnings: notice ? [...result.warnings, notice] : result.warnings }, count, nonce));
+    if (rendered.tokens <= result.maxTokens) return { ...result, ...rendered, hits, timings, warnings };
+  }
+  return { ...result, timings, warnings };
 }
 
 interface PreparedQuery {
@@ -606,7 +624,7 @@ type Snapshot = ReturnType<typeof rankSnapshot>;
 // Scope and ranking reads; the caller runs this inside a read transaction.
 function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, timings }: PreparedQuery, qmd: QmdSearch | null) {
   const scope = resolveScope(docify, input);
-  if (scope.status) return { scope, gens: [] as number[], ranked: null, missingSymbol: null as string | null };
+  if (scope.status) return { scope, ranked: null, missingSymbol: null as string | null };
   const gens = [...scope.generations.keys()];
   const vectorGens = gens.filter((g) => scope.generations.get(g)!.generation.embedding_model === embeddingIdentity(docify.config));
   const graphGens = gens.filter((g) => scope.generations.get(g)!.generation.graph_status === "ok" || scope.generations.get(g)!.generation.graph_status === "partial");
@@ -664,7 +682,40 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   }
   const order = [...fused].sort((a, b) => b[1].score - a[1].score);
   const passages = loadPassages(docify, order.slice(0, CANDIDATES).map(([rowid]) => rowid), gens);
-  return { scope, gens, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+  const exactIds = new Set(mode === "combined" && docify.qmdRerankUrl
+    ? exactSymbolHits(docify, query, gens, [...passages.keys()]).map((rowid) => passages.get(rowid)!.id) : []);
+  return { scope, ranked: { order, passages, hasLexicalHits: lexicalLists.length > 0, qmdContributed: !!qmdHits?.length && lexicalWeight > 0, exactIds, vec, gr }, missingSymbol: symbolsAbsent(docify, query, gens) };
+}
+
+function rerankEndpoint(docify: Docify, mode: Mode, snapshot: Snapshot): string | undefined {
+  return mode === "combined" && snapshot.ranked?.qmdContributed ? docify.qmdRerankUrl?.trim() || undefined : undefined;
+}
+
+function rerankDeadline(start: number): number {
+  // Share one deadline across a batch and leave room below the hosted HTTP idle timeout.
+  return Math.min(performance.now() + 5_000, start + 8_000);
+}
+
+// Reorder only excerpts that already fit. Exact API matches stay in their original slots
+// and are never sent to the reranker. The batch caller can reserve slots for other queries.
+async function rerankHits<T extends SearchHit>(endpoint: string, query: string, hits: T[], deadline: number, owns = (_hit: T) => true): Promise<T[] | null | undefined> {
+  const candidates = hits.flatMap((hit, position) => owns(hit) && !hit.via.includes("symbol") ? [{ hit, position }] : []);
+  if (candidates.length < 2) return undefined;
+  const timeoutMs = Math.floor(deadline - performance.now());
+  if (timeoutMs < 1) return null;
+  try {
+    const indices = await rerankWithTei(endpoint, query, candidates.map(({ hit }) => hit.excerpt), timeoutMs);
+    const order = [...hits];
+    for (const [position, index] of indices.entries()) {
+      const { hit } = candidates[index]!;
+      const slot = candidates[position]!.position;
+      order[slot] = { ...hit, rank: hits[slot]!.rank, via: [...hit.via, `tei#${position + 1}`] };
+    }
+    return order;
+  } catch {
+    // Error bodies and endpoint values can contain private text or deployment details.
+    return null;
+  }
 }
 
 // Evidence gate, packing and rendering. Reads nothing from the store.
@@ -685,8 +736,6 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
     return finalize(empty, maxTokens, nonce);
   }
   const ranked = snapshot.ranked!;
-  const gens = snapshot.gens;
-
   // Evidence gate: a strong embedding match or a passage that contains most query terms.
   const { words, symbols } = queryTerms(query);
   const coverage = (text: string) => {
@@ -763,8 +812,18 @@ function finishSearch(docify: Docify, { query, mode, maxTokens, timings, t0 }: P
   return finalize({ ...base, status, hits, omitted, timings }, maxTokens, nonce);
 }
 
-// Renders the text agents receive and enforces the budget on it: lower-ranked hits go
-// first, then warnings. The count is part of the text, so it is iterated to a fixed point.
+// The count is part of the text, so it is iterated to a fixed point.
+function renderCounted(render: (tokens: number) => string) {
+  let tokens = countTokens(render(0));
+  let text = render(tokens);
+  for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
+    tokens = countTokens(text);
+    text = render(tokens);
+  }
+  return { tokens, text };
+}
+
+// Enforces the budget on the text agents receive: lower-ranked hits go first, then warnings.
 function finalize<T extends Renderable & { status: SearchStatus }>(draft: T, maxTokens: number, nonce: string): T & { tokens: number; text: string } {
   const hits = [...draft.hits];
   const kept = [...draft.warnings];
@@ -772,12 +831,7 @@ function finalize<T extends Renderable & { status: SearchStatus }>(draft: T, max
   let droppedWarnings = 0;
   for (;;) {
     const d = { ...draft, hits, omitted, warnings: droppedWarnings ? [...kept, `${droppedWarnings} more warnings omitted to stay within the token budget`] : kept };
-    let tokens = countTokens(renderText(d, 0, nonce));
-    let text = renderText(d, tokens, nonce);
-    for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
-      tokens = countTokens(text);
-      text = renderText(d, tokens, nonce);
-    }
+    const { tokens, text } = renderCounted((count) => renderText(d, count, nonce));
     if (tokens <= maxTokens || (!hits.length && !kept.length)) return { ...d, tokens, text };
     if (hits.length) {
       hits.pop();
@@ -859,6 +913,7 @@ function renderMany(r: ManyDraft, tokens: number, nonce: string): string {
 // tokens then go round-robin by rank across queries, so every query gets a fair start before
 // the strongest overall leftovers. Status lines are per query and never merged.
 export async function searchMany(docify: Docify, input: SearchManyInput): Promise<SearchManyResult> {
+  const t0 = performance.now();
   const { queries: raw, budgetSplit = "equal", ...common } = input;
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_QUERIES) throw new DocifyError("invalid_input", `queries must hold 1 to ${MAX_QUERIES} items`);
   const queries = raw.map((q) => String(q ?? "").trim());
@@ -958,13 +1013,41 @@ export async function searchMany(docify: Docify, input: SearchManyInput): Promis
       for (const q of draft.queries) q.warnings = [];
       draft.warnings.push(`${n} per-query warnings omitted to stay within the token budget`);
     }
-    let tokens = countTokens(renderMany(draft, 0, nonce));
-    let text = renderMany(draft, tokens, nonce);
-    for (let i = 0; i < 3 && countTokens(text) !== tokens; i++) {
-      tokens = countTokens(text);
-      text = renderMany(draft, tokens, nonce);
+    const { tokens, text } = renderCounted((count) => renderMany(draft, count, nonce));
+    if (tokens <= maxTokens) {
+      const original = { ...draft, mode, maxTokens, tokens, tokenizer: TOKENIZER, text };
+      const endpoints = snapshots.map((snapshot) => rerankEndpoint(docify, mode, snapshot));
+      if (!endpoints.some(Boolean)) return original;
+      const deadline = rerankDeadline(t0);
+      const exact = new Set(snapshots.flatMap((snapshot) => [...(snapshot.ranked?.exactIds ?? [])]));
+      const assigned = new Set<string>();
+      let ordered = hits;
+      const failed: number[] = [];
+      // One shared excerpt has one displayed rank. The first eligible query owns its slot.
+      for (const [i, endpoint] of endpoints.entries()) {
+        if (!endpoint) continue;
+        const eligible = ordered.filter((hit) => !exact.has(hit.id) && !assigned.has(hit.id) && hit.queries.includes(i + 1));
+        if (eligible.length < 2) continue;
+        const ids = new Set(eligible.map((hit) => hit.id));
+        const reordered = await rerankHits(endpoint, results[i]!.query, ordered, deadline, (hit) => ids.has(hit.id));
+        for (const id of ids) assigned.add(id);
+        if (reordered === null) failed.push(i);
+        else if (reordered) ordered = reordered;
+      }
+      if (ordered === hits && !failed.length) return original;
+      const candidate = { ...draft, hits: ordered, queries: draft.queries.map((q, i) => ({
+        ...q,
+        hits: ordered.filter((hit) => hit.queries.includes(i + 1)).map((hit) => hit.rank),
+      })) };
+      const withNotices = (d: ManyDraft, notice: string) => ({ ...d, queries: d.queries.map((q, i) => failed.includes(i) && notice ? { ...q, warnings: [...q.warnings, notice] } : q) });
+      for (const draft of [candidate, original]) {
+        for (const notice of failed.length ? [RERANK_WARNING, RERANK_SHORT_WARNING, ""] : [""]) {
+          const rendered = renderCounted((count) => renderMany(withNotices(draft, notice), count, nonce));
+          if (rendered.tokens <= maxTokens) return { ...original, ...withNotices(draft, RERANK_WARNING), ...rendered };
+        }
+      }
+      return original;
     }
-    if (tokens <= maxTokens) return { ...draft, mode, maxTokens, tokens, tokenizer: TOKENIZER, text };
     if (hits.length) hits.pop();
     else if (dropped < shared.length) dropped++;
     else if (!dropQueryWarnings && results.some((r) => r.warnings.some((w) => !shared.includes(w)))) dropQueryWarnings = true;

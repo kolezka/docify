@@ -394,7 +394,7 @@ export class Docify {
   private current: DocifyConfig;
   private readonly overrides: Partial<DocifyConfig>;
 
-  constructor(config: Partial<DocifyConfig> & { home?: string } = {}, access: "writer" | "query" = "writer") {
+  constructor(config: Partial<DocifyConfig> & { home?: string } = {}, access: "writer" | "query" = "writer", readonly qmdRerankUrl?: string) {
     const base = loadConfig(config.home);
     this.overrides = config;
     this.current = { ...base, ...config };

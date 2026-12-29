@@ -97,6 +97,7 @@ export interface StartServerOptions {
   host?: string;
   allowedHosts?: string[];
   project?: string;
+  qmdRerankUrl?: string;
   // MCP over HTTP at /mcp. The route exists with clients named here or with accounts, whose
   // people make their own keys. Defaults come from env.
   mcpClients?: BearerClient[];
@@ -119,7 +120,7 @@ function mcpSettings(opts: StartServerOptions) {
 }
 
 export async function startServer(port: number, opts: StartServerOptions = {}) {
-  const docify = opts.docify ?? new Docify();
+  const docify = opts.docify ?? new Docify({}, "writer", opts.qmdRerankUrl);
   // Queries never recover, so clean up what dead writers left once here, like prepare does.
   docify.recoverInterrupted();
   // The directory whose .docify.json pins apply, as for `docify search` run there.

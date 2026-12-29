@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { OLLAMA_DURATION } from "./ollama-duration.ts";
 
+export const QMD_RERANK_URL_ENV = "DOCIFY_QMD_RERANK_URL";
+
 export interface GraphProviderConfig {
   backend: string; // Graphify --backend value
   model: string;
@@ -572,7 +574,7 @@ function pick(config: DocifyConfig): EditableConfig {
   return Object.fromEntries(EDITABLE_KEYS.map((k) => [k, config[k]])) as EditableConfig;
 }
 
-export function describeConfig(config: DocifyConfig, env: Env = process.env): ConfigDescription {
+export function describeConfig(config: DocifyConfig, env: Env = process.env, qmdRerankUrl?: string): ConfigDescription {
   const file = readConfigFile(config.home);
   const pathSetting = (key: "graphifyBin" | "modelsDir", variable: string): PathSetting => ({
     value: config[key],
@@ -614,6 +616,7 @@ export function describeConfig(config: DocifyConfig, env: Env = process.env): Co
     environment: [
       ...own.map(([name, purpose]) => ({ name, purpose, set: env[name] !== undefined, value: env[name] ?? null })),
       ...[...credentials].map(([name, purposes]) => ({ name, purpose: purposes.join(", "), set: !!env[name], value: null })),
+      { name: QMD_RERANK_URL_ENV, purpose: "TEI reranker enabled at server launch", set: !!qmdRerankUrl?.trim(), value: null },
     ],
   };
 }

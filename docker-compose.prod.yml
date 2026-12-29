@@ -59,6 +59,8 @@ services:
       # The client IP comes from X-Forwarded-For set by the proxy in front (Traefik in Coolify).
       # Set 0 when the port is published directly with DOCIFY_BIND=0.0.0.0.
       DOCIFY_TRUST_PROXY: ${DOCIFY_TRUST_PROXY:-1}
+      # Optional trusted TEI service for qmd Combined search; unset leaves ranking local.
+      DOCIFY_QMD_RERANK_URL: ${DOCIFY_QMD_RERANK_URL:-}
       # Run `docify setup` at container start (only needed for a custom embedding provider).
       DOCIFY_SETUP: ${DOCIFY_SETUP:-false}
       # Optional Graphify/LiteLLM endpoint; empty values are dropped by the entrypoint.
