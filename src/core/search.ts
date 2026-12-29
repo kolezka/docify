@@ -637,7 +637,7 @@ function rankSnapshot(docify: Docify, { input, query, mode, graphWeight, qv, tim
   if (lexical && provider !== "builtin" && !qmdHits) {
     scope.warnings.push(qmd
       ? "qmd index unavailable for this scope; using built-in lexical search. Prepare the selected sources to build it."
-      : "qmd runtime unavailable; using built-in lexical search. Check the qmd installation.");
+      : "qmd runtime unavailable; using built-in lexical search. Rebuild Docker/Coolify with DOCIFY_INSTALL_QMD=true, or install dependencies in the checkout.");
   }
   // qmd requires all terms; Docify also retrieves partial matches in questions.
   const lexicalLists: [string, ReturnType<typeof lexicalRank>][] = [];

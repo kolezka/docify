@@ -20,7 +20,7 @@ import { documentLinks, LinkResolver, rewriteLinksForGraph, type LinkGraph } fro
 import type { DocKind } from "./normalize.ts";
 import { extractSymbols } from "./symbols.ts";
 import { LogStore } from "./logs.ts";
-import { buildQmdIndex, hasQmdIndex, loadQmdSearch } from "./qmd.ts";
+import { buildQmdIndex, hasQmdIndex, publishQmdIndex } from "./qmd.ts";
 import { crawlDir, dropEntry, readArtifact, readSummary, removeSavedCrawl, SavedCrawlReadError, writeArtifact, writeSummary, type ArtifactKind, type SavedCrawlIdentity, type SavedCrawlSummary } from "./crawl-save.ts";
 import { recordingFetcher, SavedEntryWriteError } from "./crawl-record.ts";
 
@@ -371,6 +371,12 @@ export function leaseAlive(pid: number | null, at: string | null): boolean {
 }
 
 export const INTERRUPTED_ERROR = "interrupted: the preparing process exited before activation";
+
+class PrepareLeaseLost extends DocifyError {
+  constructor() {
+    super("interrupted", "interrupted: preparation no longer holds the source lease");
+  }
+}
 
 // A staging generation whose writer no longer holds a live lease on its source will never
 // activate. recoverInterrupted() cleans it up; readers use this to see the same without writing.
@@ -867,6 +873,42 @@ export class Docify {
     this.db.run("UPDATE sources SET lock_pid = NULL, lock_at = NULL WHERE id = ? AND lock_pid = ?", [sourceId, process.pid]);
   }
 
+  // Within an immediate transaction: a later prepare can have the same PID, but not the same staging generation.
+  private assertPrepareLease(sourceId: string, genId: number) {
+    const gen = this.getGeneration(genId);
+    if (gen?.source_id !== sourceId || gen.status !== "staging" || gen.pid !== process.pid || isInterrupted(gen, this.getSource(sourceId))) {
+      throw new PrepareLeaseLost();
+    }
+    this.renewLock(sourceId);
+  }
+
+  private async buildOptionalQmd(sourceId: string, genId: number, snapshot: string, passagesFrom: number, signal?: AbortSignal, activeSnapshot?: string): Promise<void> {
+    const ready = this.db.transaction(() => {
+      this.assertPrepareLease(sourceId, genId);
+      try {
+        if (activeSnapshot) mkdirSync(snapshot, { recursive: true });
+        return true;
+      } catch {
+        return false;
+      }
+    }).immediate();
+    const built = ready && await buildQmdIndex(this.config.home, snapshot, passagesFrom, signal).then(() => true, () => false);
+    this.db.transaction(() => {
+      this.assertPrepareLease(sourceId, genId);
+      if (signal?.aborted) throw new DocifyError("cancelled", "preparation cancelled");
+      if (built) {
+        if (!activeSnapshot) return;
+        try {
+          publishQmdIndex(snapshot, activeSnapshot);
+          return;
+        } catch {
+          // A failed publish is optional, just like a failed build.
+        }
+      }
+      this.logs.append(sourceId, "Could not build the optional qmd index. Check the compatible qmd installation and prepare again; built-in search is still available.", "system", "warn");
+    }).immediate();
+  }
+
   private setPhase(genId: number, phase: string, progress = "") {
     this.db.run("UPDATE generations SET phase = ?, progress = ? WHERE id = ?", [phase, progress, genId]);
   }
@@ -1090,15 +1132,16 @@ export class Docify {
         active.embedding_model === embeddingIdentity(this.config)
       ) ? active : null;
       if (unchanged) {
-        if (this.config.lexicalProvider === "builtin" || hasQmdIndex(join(this.config.home, "snapshots", sourceId, String(unchanged.id)))) {
-          return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
+        const activeSnapshot = join(this.config.home, "snapshots", sourceId, String(unchanged.id));
+        if (this.config.lexicalProvider !== "builtin" && !hasQmdIndex(activeSnapshot)) {
+          await checkpoint("qmd");
+          await this.buildOptionalQmd(sourceId, genId, snapshotDir, unchanged.id, opts.signal, activeSnapshot);
+          return this.db.transaction(() => {
+            this.assertPrepareLease(sourceId, genId);
+            return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
+          }).immediate();
         }
-        try {
-          await loadQmdSearch();
-        } catch {
-          this.logs.append(sourceId, "The optional qmd runtime is unavailable; using built-in search.", "system", "warn");
-          return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
-        }
+        return this.finishUnchanged(unchanged, genId, snapshotDir, crawling);
       }
 
       await checkpoint("normalize", `${raw.length} documents`);
@@ -1191,8 +1234,9 @@ export class Docify {
       const base = { pipeline: PIPELINE_VERSION, collector: provider, documents: raw.length, passages: passageCount, embedMs, embedReused, artifacts: artifacts.map((a) => a.kind) };
       // The normalized snapshot and embeddings are ready for a graph-only retry.
       if (graphWanted) resume = { downloadedAt, snapshotHash, embedding: embeddingIdentity(this.config), dims: this.config.embeddingDims, base };
-      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled, savedCrawl: crawling, unchanged });
+      result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs: normalizedDocs, opts, checkpoint, base, downloadedAt, snapshotHash, graphEnabled, savedCrawl: crawling });
     } catch (err) {
+      if (err instanceof PrepareLeaseLost) throw err;
       this.failGeneration(sourceId, genId, snapshotDir, err, opts, resume, crawling);
       throw err;
     }
@@ -1223,7 +1267,6 @@ export class Docify {
     graphEnabled: boolean;
     // Only a full prepare of a URL source owns a saved crawl; a graph-only retry leaves it alone.
     savedCrawl: boolean;
-    unchanged?: GenerationRow | null;
   }): Promise<PrepareResult> {
     const { sourceId, genId, snapshotDir, opts } = c;
     const sourceOpts = JSON.parse(this.requireSource(sourceId).options) as { graphIgnore?: string[] };
@@ -1267,17 +1310,10 @@ export class Docify {
     if (graphStatus !== "skipped" && !(graphStats.groundedNodes as number)) {
       throw new DocifyError("invalid_generation", "graph extraction produced no nodes grounded in passages");
     }
-    if (this.config.lexicalProvider !== "builtin") {
+    const withQmd = this.config.lexicalProvider !== "builtin";
+    if (withQmd) {
       await c.checkpoint("qmd");
-      try {
-        await buildQmdIndex(this.config.home, snapshotDir, genId, opts.signal);
-      } catch {
-        if (opts.signal?.aborted) throw new DocifyError("cancelled", "preparation cancelled");
-        this.logs.append(sourceId, "Could not build the optional qmd index. Check the compatible qmd installation and prepare again; built-in search is still available.", "system", "warn");
-        if (c.unchanged) return this.finishUnchanged(c.unchanged, genId, snapshotDir, c.savedCrawl);
-      }
-    } else if (c.unchanged) {
-      return this.finishUnchanged(c.unchanged, genId, snapshotDir, c.savedCrawl);
+      await this.buildOptionalQmd(sourceId, genId, snapshotDir, genId, opts.signal);
     }
     const stats = { ...c.base, ...graphStats, ...(c.graphEnabled && graphIgnorePatterns.length ? { graphIgnore: graphIgnorePatterns, graphIgnored } : {}) };
     // Index files sit in the snapshot, so they are backed up and pruned with their generation.
@@ -1294,6 +1330,7 @@ export class Docify {
     await c.checkpoint("activate");
     this.db
       .transaction(() => {
+        if (withQmd) this.assertPrepareLease(sourceId, genId);
         const prev = this.requireSource(sourceId).active_generation;
         if (prev) this.db.run("UPDATE generations SET status = 'superseded' WHERE id = ?", [prev]);
         this.db.run(
@@ -1411,6 +1448,7 @@ export class Docify {
       this.checkCounts(genId, resume.base.passages);
       result = await this.finishWithGraph({ sourceId, genId, snapshotDir, docs, opts, checkpoint, base: resume.base, downloadedAt: resume.downloadedAt, snapshotHash: resume.snapshotHash, graphEnabled: true, savedCrawl: false });
     } catch (err) {
+      if (err instanceof PrepareLeaseLost) throw err;
       // A snapshot that can no longer be read is not worth keeping for another retry.
       const keep = !(err instanceof DocifyError && (err.code === "invalid_generation" || err.code === "snapshot_missing")) || /grounded/.test(err.message);
       this.failGeneration(sourceId, genId, snapshotDir, err, opts, keep ? resume : null);
