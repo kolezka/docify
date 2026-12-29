@@ -28,6 +28,7 @@
   let searching = $state(false);
   let error = $state("");
   let result = $state<SearchResult | null>(null);
+  let requestMs = $state<number | "failed" | null>(null);
   // The reader shows one hit's passage, or the agent text when `agentTab` is on.
   let selected = $state<SearchHit | null>(null);
   let agentTab = $state(false);
@@ -41,6 +42,12 @@
     { value: "lexical", label: "Lexical" },
     { value: "vector", label: "Vector" },
     { value: "graph", label: "Graph" },
+  ];
+  const searchStages = [
+    { key: "totalMs", label: "Server search" },
+    { key: "embedMs", label: "Query embedding" },
+    { key: "rankMs", label: "Candidate ranking" },
+    { key: "rerankMs", label: "Host reranking" },
   ];
   const list = $derived(sources.list ?? []);
   const options = $derived(scopeOptions(list).map((o) => (o.value === "" ? { ...o, value: "all" } : o)));
@@ -89,9 +96,11 @@
     error = "";
     // A scope names one source by id, which is exact even when two sources share a library and version.
     const body: Record<string, unknown> = { query, mode, maxTokens: Number(maxTokens), graphWeight: Number(graphWeight), ...scopeBody(scope === "all" ? "" : scope, list) };
+    const start = performance.now();
     try {
       const answer = await api<SearchResult>("/api/search", { method: "POST", body });
       if (!searchAgain) {
+        requestMs = Math.round(performance.now() - start);
         result = answer;
         agentTab = false;
         passage = null;
@@ -99,7 +108,10 @@
         if (answer.hits[0]) void open(answer.hits[0]);
       }
     } catch (err) {
-      if (!searchAgain) error = errorText(err);
+      if (!searchAgain) {
+        requestMs = "failed";
+        error = errorText(err);
+      }
     } finally {
       searching = false;
       if (searchAgain) {
@@ -181,6 +193,33 @@
   </div>
 {/snippet}
 
+{#snippet benchmark(className = "")}
+  <section class={cn("border-t border-border pt-4", className)} aria-label="Search benchmark">
+    <SectionTitle title="Search benchmark" />
+    <div aria-live="polite" class="text-[13px] text-muted-foreground">
+      {#if searching}
+        <p>Measuring this search…</p>
+      {:else if requestMs === "failed"}
+        <p>No timings for the failed search.</p>
+      {:else if typeof requestMs === "number" && result}
+        <p>Last completed search · {modes.find((m) => m.value === result.mode)?.label}</p>
+        <dl class="mt-2 grid grid-cols-[1fr_auto] items-baseline gap-x-3 gap-y-1">
+          <dt>Search request</dt><dd class="text-right font-mono text-foreground">{nf(requestMs)} ms</dd>
+          {#each searchStages as stage (stage.key)}
+            {@const ms = result.timings[stage.key]}
+            {#if ms !== undefined}
+              <dt>{stage.label}</dt><dd class="text-right font-mono text-foreground">{nf(ms)} ms</dd>
+            {/if}
+          {/each}
+          <dt>Passages returned</dt><dd class="text-right font-mono text-foreground">{nf(result.hits.length)}</dd>
+        </dl>
+      {:else}
+        <p>Run a search to see timings.</p>
+      {/if}
+    </div>
+  </section>
+{/snippet}
+
 <section class="flex min-h-0 flex-1 flex-col" aria-label="Search">
   <ViewToolbar title="Search" inspector="search">
     {#snippet center()}
@@ -222,13 +261,14 @@
         </Select.Root>
         <Popover.Root>
           <Popover.Trigger class={cn(buttonVariants({ variant: "outline", size: "icon" }), "size-9")} aria-label="Search options" title="Search options"><SlidersHorizontal size={16} strokeWidth={1.75} /></Popover.Trigger>
-          <Popover.Content class="flex w-[280px] flex-col gap-4">
+          <Popover.Content class="flex max-h-[var(--bits-popover-content-available-height)] w-[280px] flex-col gap-4 overflow-y-auto [&>*]:shrink-0">
             <p class="text-[13px] font-medium">Search options</p>
             <div>
               <p class="mb-2 text-[13px] font-medium">Mode</p>
               <Segmented options={modes} bind:value={mode} label="Search mode" class="grid w-full grid-cols-4 [&>button]:px-1" />
             </div>
             {@render optionFields("pop")}
+            {@render benchmark(nav.inspector.search ? "lg:hidden" : "")}
           </Popover.Content>
         </Popover.Root>
         <button type="submit" class={buttonVariants({ variant: "default", class: "h-9" })} disabled={searching}>{searching ? "Searching…" : "Search"}</button>
@@ -342,6 +382,7 @@
         <Segmented options={modes} bind:value={mode} label="Search mode" class="grid h-auto w-full grid-cols-2 gap-1 [&>button]:h-7" />
       </div>
       {@render optionFields("ins")}
+      {@render benchmark()}
       {#if result}
         <div class="border-t border-border pt-4">
           <SectionTitle title="Budget" />
