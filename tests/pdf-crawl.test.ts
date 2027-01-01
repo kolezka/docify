@@ -42,6 +42,30 @@ test("the built-in crawler reads a PDF start response by type or filename, not l
   expect(calls).toEqual([base]);
 });
 
+test("direct PDF citations keep the registered query but not fragments or redirect parameters", async () => {
+  const url = "https://example.test/download?id=27";
+  const direct = await crawl(url + "#page=1", DEFAULT_LIMITS, async () => pdfResponse());
+  expect(direct[0]?.url).toBe(url);
+  const redirected = await crawl(url, DEFAULT_LIMITS, async target => target === url
+    ? new Response(null, { status: 302, headers: { location: "guide.pdf?temporary=1" } }) : pdfResponse());
+  expect(redirected[0]).toMatchObject({ url, path: "guide.pdf" });
+});
+
+test("a pause at the last PDF is not lost before returning the completed crawl", async () => {
+  const controller = new AbortController();
+  await expect(crawl("https://example.test/guide.pdf", DEFAULT_LIMITS, async () => pdfResponse(), {
+    signal: controller.signal, onAcceptedPage: () => controller.abort(new Error("paused")),
+  })).rejects.toThrow("paused");
+});
+
+test("Crawl4AI downloads a PDF with an encoded extension without rendering it", async () => {
+  const url = "https://example.test/docs/manual%2Epdf";
+  const docs = await crawl(url, DEFAULT_LIMITS, async () => { throw new Error("unexpected render"); }, {
+    pdfFetcher: async () => pdfResponse(),
+  });
+  expect(docs[0]).toMatchObject({ url, path: "manual%2Epdf", extracted: true });
+});
+
 test("collects linked PDF directly with canonical URL and extracted text", async () => {
   const calls: string[] = [];
   const fetcher: Fetcher = async () => new Response('<a href="guide.pdf?x=1#top">Guide</a><a href="https://other.test/docs/no.pdf">outside</a>', { headers: { "content-type": "text/html" } });

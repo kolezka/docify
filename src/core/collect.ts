@@ -121,7 +121,16 @@ export interface CrawlOptions {
   ignore?: RegExp[];
 }
 
-export const isPdfUrl = (url: URL) => /\.pdf$/i.test(url.pathname);
+export function isPdfUrl(url: URL): boolean {
+  if (/\.pdf$/i.test(url.pathname)) return true;
+  if (!url.pathname.includes("%")) return false;
+  try {
+    return /\.pdf$/i.test(decodeURIComponent(url.pathname));
+  } catch (error) {
+    if (error instanceof URIError) return false;
+    throw error;
+  }
+}
 
 // Breadth-first crawl limited to the start URL's origin and directory path.
 // Redirects are followed by hand so every hop is checked against the same scope.
@@ -268,7 +277,11 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
         }
         if (depth === 0) options.onStartPdf?.(bytes);
       }
-      docs.push({ path, url: canonical(current), kind, bytes: content, ...(isPdf ? { extracted: true } : {}) });
+      // A download ID may be required to reopen the PDF. Cite the registered
+      // URL in that case, never transient query parameters from a redirect.
+      const url = isPdf && depth === 0 && (startUrl.search || current.search)
+        ? startUrl.href.split("#", 1)[0]! : canonical(current);
+      docs.push({ path, url, kind, bytes: content, ...(isPdf ? { extracted: true } : {}) });
       options.onAcceptedPage?.(current.toString());
       let queued = 0;
       // Ordinary Markdown pages also contain navigation, not just llms.txt indexes.
@@ -307,6 +320,7 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
     controller.abort();
     await Promise.all(pending);
   }
+  options.signal?.throwIfAborted();
   if (queue.length) log("warn", `Stopped at the ${limits.maxPages} page limit; ${queue.length} queued links were not fetched`);
   if (ignoredLinks) log("info", `Ignored ${ignoredLinks} links matching the source's ignore patterns`);
   if (!docs.length) throw new Error(`no documents fetched from ${start}`);

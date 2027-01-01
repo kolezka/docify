@@ -346,7 +346,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 9;
+export const PIPELINE_VERSION = 10;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
@@ -1164,7 +1164,8 @@ export class Docify {
       const fileNames = snapshotNames(docHashes.map((x) => x.d.path));
       for (const [i, { d, rawSha }] of docHashes.entries()) {
         const text = new TextDecoder().decode(d.bytes);
-        const norm = normalize(text, d.kind);
+        // A PDF may contain literal MDX examples, not declarations to strip.
+        const norm = normalize(text, d.extracted ? "text" : d.kind);
         const rawPath = join(snapshotDir, "raw", fileNames[i]!);
         const normPath = join(snapshotDir, "normalized", fileNames[i]! + ".md");
         mkdirSync(dirname(rawPath), { recursive: true });
