@@ -13,7 +13,11 @@ export function decodeCrawl4aiArtifact(encoded: unknown, kind: Crawl4aiArtifactK
   if (length > maxBytes) throw new Crawl4aiError(`Crawl4AI artifact exceeds ${maxBytes} bytes`);
   const bytes = Buffer.from(encoded, "base64");
   if (bytes.toString("base64") !== encoded) throw new Crawl4aiError("Crawl4AI artifact is not valid base64");
-  const magic = kind === "pdf" ? Buffer.from("%PDF-") : Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  if (bytes.length < magic.length || !bytes.subarray(0, magic.length).equals(magic)) throw new Crawl4aiError(`Crawl4AI artifact is not a ${kind === "pdf" ? "PDF" : "PNG"}`);
+  assertArtifactSignature(bytes, kind);
   return bytes;
+}
+
+export function assertArtifactSignature(bytes: Uint8Array, kind: Crawl4aiArtifactKind): void {
+  const magic = kind === "pdf" ? Buffer.from("%PDF-") : Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (!magic.equals(bytes.subarray(0, magic.length))) throw new Crawl4aiError(`Crawl4AI artifact is not a ${kind === "pdf" ? "PDF" : "PNG"}`);
 }

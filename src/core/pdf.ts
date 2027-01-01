@@ -22,7 +22,8 @@ export async function extractPdfText(data: Uint8Array): Promise<string> {
         let text = "";
         for (const item of content.items) {
           if (!("str" in item)) continue;
-          const part = item.str + (item.hasEOL ? "\n" : " ");
+          // PDF.js emits spaces itself. Adjacent runs can be parts of one URL or identifier.
+          const part = item.str + (item.hasEOL ? "\n" : "");
           length += part.length;
           if (length > PDF_MAX_CHARS) throw new Error(`PDF text exceeds ${PDF_MAX_CHARS} characters`);
           text += part;

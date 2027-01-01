@@ -25,6 +25,23 @@ function pdf(): Uint8Array {
 
 const pdfResponse = () => new Response(new Uint8Array(pdf()).buffer, { headers: { "content-type": "application/pdf; charset=binary" } });
 
+test("the built-in crawler reads a PDF start response by type or filename, not linked PDFs", async () => {
+  const base = "https://example.test/docs/";
+  for (const [path, type] of [["download", "application/pdf"], ["API%20v3.PDF", "application/octet-stream"]] as const) {
+    const docs = await crawl(base + path, DEFAULT_LIMITS, async () => new Response(new Uint8Array(pdf()).buffer, { headers: { "content-type": type } }));
+    expect(docs).toHaveLength(1);
+    expect(docs[0]).toMatchObject({ path, url: base + path, kind: "markdown", extracted: true });
+    expect(new TextDecoder().decode(docs[0]?.bytes)).toBe("Meaningful PDF content");
+  }
+  const calls: string[] = [];
+  const site = await crawl(base, DEFAULT_LIMITS, async url => {
+    calls.push(url);
+    return new Response('<a href="guide.pdf">Guide</a>', { headers: { "content-type": "text/html" } });
+  });
+  expect(site.map(d => d.path)).toEqual(["index.html"]);
+  expect(calls).toEqual([base]);
+});
+
 test("collects linked PDF directly with canonical URL and extracted text", async () => {
   const calls: string[] = [];
   const fetcher: Fetcher = async () => new Response('<a href="guide.pdf?x=1#top">Guide</a><a href="https://other.test/docs/no.pdf">outside</a>', { headers: { "content-type": "text/html" } });

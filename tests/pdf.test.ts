@@ -30,6 +30,11 @@ test("extracts text across pages without consuming input", async () => {
   expect(await extractPdfText(data)).toBe("Hello PDF\n\nSecond page");
 });
 
+test("keeps URLs split across text runs intact, with real spaces and line breaks", async () => {
+  const data = pdf(["BT /F1 12 Tf 20 700 Td (TEST: https://test) Tj /F1 11 Tf (-) Tj /F1 12 Tf (example.org/api) Tj 0 -18 Td (GET /firms) Tj ET"]);
+  expect(await extractPdfText(data)).toBe("TEST: https://test-example.org/api\nGET /firms");
+});
+
 test("rejects empty, scanned, and malformed files", async () => {
   await expect(extractPdfText(new Uint8Array())).rejects.toThrow("PDF is empty");
   await expect(extractPdfText(pdf([""]))).rejects.toThrow("no extractable text");
