@@ -30,6 +30,8 @@ Docify indexes documentation on your machine or a shared server. Search it in a 
 
 ## Quick start
 
+**Free for noncommercial use.** Learning or working on a hobby project? You can run Docify locally without a subscription. For business or paid work, including on your own server, [get a commercial subscription](#license) first.
+
 Install [Bun](https://bun.com/) and [uv](https://docs.astral.sh/uv/). Start with the [sample docs](fixtures/corpus/README.md) included in this repository. No API key or running server is required.
 
 ```bash
@@ -104,4 +106,9 @@ In the [published evaluation](docs/evaluation.md), combined search passed **27 o
 
 ## License
 
-Copyright (c) 2026 Mariusz Rakus. All rights reserved. See [LICENSE](LICENSE).
+Copyright (c) 2026-2027 Mariusz Rakus. The [Docify License 1.0](LICENSE) is a source-available license. It applies only to versions published with it on `main` and their builds. A pull request does not change the license.
+
+- **Free:** personal study, hobby projects and other noncommercial use, including private modifications and self-hosting.
+- **Paid:** using Docify for a business, even internally, or for paid client work requires an active commercial subscription. This applies to local installations, self-hosting and [docify.raqz.link](https://docify.raqz.link/). Administrator approval and MCP keys give you access, not a commercial license.
+
+[Contact Mariusz Rakus for subscription terms and pricing](https://raqz.pl/en/contact). Include how you plan to use Docify and who needs access. If coverage expires, stop commercial use until you renew.

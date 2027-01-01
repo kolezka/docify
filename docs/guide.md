@@ -738,4 +738,4 @@ Design and status: `docs/design.md`, `docs/implementation-plan.md`, `docs/feasib
 
 ## License
 
-Copyright (c) 2026 Mariusz Rakus. All rights reserved. See `LICENSE`.
+The [Docify License 1.0](../LICENSE) allows free noncommercial use. Business and paid work require an active paid subscription, whether you run Docify yourself or connect to a hosted instance. Account approval is separate from licensing. See [examples and subscription inquiries](../README.md#license).

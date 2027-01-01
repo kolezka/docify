@@ -2,6 +2,8 @@
 
 [Docify](../../README.md) · [User guide](../guide.md) · [Coolify setup](../guide.md#coolify)
 
+**Before deploying for a business**, [arrange a paid subscription](../../README.md#license) covering the intended use and users. Self-hosting does not waive this requirement. Noncommercial deployments are free under the [Docify License](../../LICENSE).
+
 Run one Docify instance behind an HTTPS reverse proxy. Administrators prepare documentation once. Team members search the same snapshots in the browser or from an MCP client. **Everyone with access can read the shared library.** Use separate stores for teams that must not see each other's documents.
 
 This walkthrough uses GitHub sign-in on a Linux host with Docker Compose and a proxy running on the host. Run commands from the repository root. Use [docker-compose.prod.yml](../../docker-compose.prod.yml), not the default Compose file, which starts Ollama.

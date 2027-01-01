@@ -1,17 +1,66 @@
-Copyright (c) 2026 Mariusz Rakus. All rights reserved.
+Docify License 1.0 (LicenseRef-Docify-1.0)
+Copyright (c) 2026-2027 Mariusz Rakus. All rights not granted are reserved.
 
-This software and its source code, documentation and other materials in this
-repository (the "Software") are the exclusive property of Mariusz Rakus and are
-protected by copyright law.
+1. Scope and ownership
 
-No license or other right to use, copy, modify, merge, publish, distribute,
-sublicense or sell the Software, in whole or in part, is granted by making it
-available, unless Mariusz Rakus gives prior written permission.
+This license applies to versions of Docify that Mariusz Rakus (the Licensor)
+publishes with this license on the main branch of https://github.com/kolezka/docify
+and to builds of those versions. A proposal or pull request alone grants no
+rights. This license does not revoke rights previously granted.
 
-Third-party materials included in this repository, such as the files under
-fixtures/corpus/ and dependencies installed by package managers, remain under
-their own licenses.
+Docify means the code, plugins and documentation in those versions that the
+Licensor has the right to license. The Licensor retains copyright in his work.
+No copyright is transferred. Third-party materials, including dependencies,
+models and sample documents, remain under their own terms. This license gives
+the Licensor no rights in your projects, queries or indexed content.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+2. Free noncommercial use
+
+For noncommercial purposes only, the Licensor grants you a worldwide,
+nonexclusive, nontransferable, royalty-free license to download, copy, install,
+run and privately modify Docify, including running your modified copies. You
+may host an instance for yourself or a private group solely for noncommercial
+use. Keep this license and the copyright notices with your copies. You may
+also use the Licensor's hosted instance for noncommercial purposes if the
+administrator approves access.
+
+Noncommercial use means use that is not commercial under section 3. Examples
+include personal study, hobby projects and unpaid community work unrelated
+to a business. No subscription or individual permission is required to run
+Docify locally for these purposes.
+
+3. Commercial use requires an active paid subscription
+
+Commercial use means using Docify in whole or in part for a business, for
+paid work, or to obtain a commercial advantage. This includes internal use by
+a business, business evaluations, work for an employer or paying client, and
+developing or operating a commercial product or service. It does not matter
+whether the project earns revenue yet or anyone pays specifically for Docify.
+
+Before commercial use, you or the organization covering you must purchase an
+active paid Docify subscription from the Licensor. The subscription agreement
+must identify the covered users, uses and term. Only that agreement grants
+commercial rights, and only for its active paid term. Stop commercial use when
+coverage ends unless renewed. Qualifying noncommercial use remains free.
+
+These requirements apply equally to modified and unmodified copies, local
+and self-hosted installations, the hosted service and access through a browser,
+CLI, API, plugin or MCP client. An account, administrator approval or access
+key is not a subscription. For terms, contact https://raqz.pl/en/contact.
+
+4. Limits
+
+This license does not permit distributing copies or modifications, selling
+or sublicensing Docify. You may not offer Docify as a service to others except
+for the private group use in section 2. A subscription does not include resale,
+redistribution or service-provider rights unless its written terms expressly
+include them.
+Nothing here limits rights granted independently by applicable law or by
+GitHub's terms for public repositories, including viewing and forking there.
+
+5. Disclaimer
+
+TO THE EXTENT PERMITTED BY APPLICABLE LAW, DOCIFY IS PROVIDED "AS IS",
+WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. TO THE SAME EXTENT, THE
+LICENSOR IS NOT LIABLE FOR CLAIMS, DAMAGES OR OTHER LIABILITY ARISING FROM
+THE SOFTWARE OR ITS USE.

@@ -4,7 +4,7 @@
   "module": "index.ts",
   "type": "module",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE",
   "devDependencies": {
     "@tobilu/qmd": "2.9.0",
     "@types/bun": "latest",

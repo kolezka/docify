@@ -37,6 +37,7 @@ ARG DOCIFY_INSTALL_QMD=true
 RUN bun install --frozen-lockfile --production \
  && if [ "$DOCIFY_INSTALL_QMD" = "true" ]; then bun install --frozen-lockfile --omit optional; fi
 
+COPY LICENSE ./
 COPY src ./src
 COPY tools/graphify ./tools/graphify
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
