@@ -43,7 +43,7 @@ Docify fixes that at the source. You point it at the documentation you actually 
                  → activate atomically           → fused, budgeted, cited
 ```
 
-1. **Add** a source: a folder of Markdown, MDX or HTML, or a docs URL (including `llms.txt` indexes). JavaScript-heavy sites can be rendered through Crawl4AI or Browserless.
+1. **Add** a source: a folder of Markdown, MDX or HTML, or a docs URL (including `llms.txt` indexes and direct links to text PDFs). JavaScript-heavy sites can be rendered through Crawl4AI or Browserless.
 2. **Prepare** it once. Docify snapshots the pages, splits them by heading, builds full-text and vector indexes and, if you want, a semantic graph with Graphify. The new version goes live in one transaction. If anything fails, the previous one keeps serving.
 3. **Search** from the agent, the CLI or the web UI. Hybrid retrieval combines word matches, exact API symbols and embeddings, then fits the result into your token budget.
 

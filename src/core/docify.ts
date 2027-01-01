@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { openDb, openQueryDb, nowIso, SCHEMA_VERSION } from "./db.ts";
 import { configFilePath, loadConfig, MAX_TOTAL_MB, totalBytesLimit, saveConfig, type DocifyConfig } from "./config.ts";
 import { CrawlPool } from "./crawl-pool.ts";
-import { collectLocal, crawl, DEFAULT_LIMITS, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
+import { collectLocal, crawl, DEFAULT_LIMITS, isPdfUrl, type CollectLog, type CrawlLimits, type Fetcher, type RawDoc } from "./collect.ts";
 import { normalize } from "./normalize.ts";
 import { chunk } from "./chunk.ts";
 import { countTokens } from "./tokens.ts";
@@ -13,6 +13,7 @@ import { sha256 } from "./hash.ts";
 import { readSnapshotFile, snapshotRel, writeSnapshotFile } from "./snapshot-file.ts";
 import { embedTexts, embeddingIdentity } from "./embed.ts";
 import { crawl4aiFetcher } from "./crawl4ai.ts";
+import { assertArtifactSignature } from "./crawl4ai-artifacts.ts";
 import { browserlessFetcher } from "./browserless.ts";
 import { INDEX_FILE, WIKI_DIR, buildSourceIndex } from "./source-index.ts";
 import { groundingTerms, runGraphify, stagedName, unstageLabel, type GraphRunResult } from "./graph.ts";
@@ -345,7 +346,7 @@ export function sourceLabels(source: Pick<SourceRow, "id" | "options">): SourceL
 }
 
 // Bump when normalization, chunking or indexing changes, so identical raw snapshots are rebuilt.
-export const PIPELINE_VERSION = 9;
+export const PIPELINE_VERSION = 10;
 
 // Graph node of a document. The prefix keeps it apart from ids the graph model makes up.
 export const documentNodeId = (path: string) => `docify:doc:${path}`;
@@ -1163,7 +1164,8 @@ export class Docify {
       const fileNames = snapshotNames(docHashes.map((x) => x.d.path));
       for (const [i, { d, rawSha }] of docHashes.entries()) {
         const text = new TextDecoder().decode(d.bytes);
-        const norm = normalize(text, d.kind);
+        // A PDF may contain literal MDX examples, not declarations to strip.
+        const norm = normalize(text, d.extracted ? "text" : d.kind);
         const rawPath = join(snapshotDir, "raw", fileNames[i]!);
         const normPath = join(snapshotDir, "normalized", fileNames[i]! + ".md");
         mkdirSync(dirname(rawPath), { recursive: true });
@@ -1549,7 +1551,11 @@ export class Docify {
         else artifacts[at] = { kind, bytes };
         artifacts.sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind));
       };
-      for (const restored of recorder.restoreArtifacts(wanted, locator)) keep(restored.kind, restored.bytes);
+      // A direct PDF is already saved as the crawl response. Requesting a missing
+      // rendered artifact would discard that response on resume.
+      if (!isPdfUrl(new URL(locator))) {
+        for (const restored of recorder.restoreArtifacts(wanted, locator)) keep(restored.kind, restored.bytes);
+      }
       const fetcher = crawl4aiFetcher({
         url: this.config.crawl4aiUrl,
         apiKey: process.env[this.config.crawl4aiApiKeyEnv] || undefined,
@@ -1569,7 +1575,18 @@ export class Docify {
           },
         } : undefined,
       }, runOptions);
-      const docs = await crawl(locator, limits, recorder.wrap(fetcher), { pool: this.crawlPool, renderer: { hostname: new URL(this.config.crawl4aiUrl).hostname, timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000 }, signal: opts.signal, markdownExports: false, pdfFetcher: recorder.wrap(opts.fetcher ?? fetch), onAcceptedPage: (url) => { fetcher.acceptPage(url); recorder.accepted(); }, log, ignore });
+      const docs = await crawl(locator, limits, recorder.wrap(fetcher), {
+        pool: this.crawlPool, renderer: { hostname: new URL(this.config.crawl4aiUrl).hostname, timeoutMs: this.config.crawl4aiTimeoutSeconds * 1000 },
+        signal: opts.signal, markdownExports: false, pdfFetcher: recorder.wrap(opts.fetcher ?? fetch),
+        onStartPdf: (bytes) => {
+          if (runOptions?.captureScreenshot) throw new Error("Cannot capture a screenshot of a direct PDF; turn off screenshot capture for this source");
+          if (runOptions?.capturePdf) {
+            assertArtifactSignature(bytes, "pdf");
+            keep("pdf", bytes);
+          }
+        },
+        onAcceptedPage: (url) => { fetcher.acceptPage(url); recorder.accepted(); }, log, ignore,
+      });
       if ((runOptions?.captureScreenshot && !artifacts.some(a => a.kind === "screenshot")) || (runOptions?.capturePdf && !artifacts.some(a => a.kind === "pdf"))) {
         throw new Error("Crawl4AI did not capture the start page");
       }

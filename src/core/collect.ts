@@ -112,11 +112,24 @@ export interface CrawlOptions {
   // Probe `<route>.md` exports before linked routes (default true). Off for a rendering service,
   // where each probe costs a full browser render and plain text comes back wrapped in HTML.
   markdownExports?: boolean;
+  // Rendering providers can opt into fetching linked PDFs directly.
   pdfFetcher?: Fetcher;
+  onStartPdf?: (bytes: Uint8Array) => void;
   onAcceptedPage?: (url: string) => void;
   log?: CollectLog;
   // Document paths matching any of these are neither fetched nor stored.
   ignore?: RegExp[];
+}
+
+export function isPdfUrl(url: URL): boolean {
+  if (/\.pdf$/i.test(url.pathname)) return true;
+  if (!url.pathname.includes("%")) return false;
+  try {
+    return /\.pdf$/i.test(decodeURIComponent(url.pathname));
+  } catch (error) {
+    if (error instanceof URIError) return false;
+    throw error;
+  }
 }
 
 // Breadth-first crawl limited to the start URL's origin and directory path.
@@ -202,7 +215,7 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
       }
     }
     const started = performance.now();
-    fetched ??= await fetchInScope(url, options.pdfFetcher && /\.pdf$/i.test(url.pathname) ? options.pdfFetcher : fetcher);
+    fetched ??= await fetchInScope(url, options.pdfFetcher && isPdfUrl(url) ? options.pdfFetcher : fetcher);
     if (!fetched) return null;
     const { res, current } = fetched;
     if (collected.has(canonical(current))) {
@@ -216,7 +229,8 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
       return null;
     }
     const type = res.headers.get("content-type") ?? "";
-    const isPdf = !!options.pdfFetcher && (/^application\/pdf(?:\s*;|\s*$)/i.test(type) || (/\.pdf$/i.test(current.pathname) && /^(?:application\/octet-stream)?(?:\s*;|\s*$)/i.test(type)));
+    const acceptPdf = !!options.pdfFetcher || (depth === 0 && !options.renderer);
+    const isPdf = acceptPdf && (/^application\/pdf(?:\s*;|\s*$)/i.test(type) || (isPdfUrl(current) && /^(?:application\/octet-stream)?(?:\s*;|\s*$)/i.test(type)));
     const isMarkdownIndex = /\/llms?\.txt$/i.test(current.pathname);
     const kind: DocKind | null = isPdf ? "markdown" : /text\/html|application\/xhtml/.test(type) ? "html" : /markdown/.test(type) || isMarkdownIndex ? "markdown" : kindFromPath(current.pathname);
     if (!kind) {
@@ -261,8 +275,13 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
         } catch (error) {
           throw new Error(`failed to extract PDF ${current}: ${error instanceof Error ? error.message : error}`);
         }
+        if (depth === 0) options.onStartPdf?.(bytes);
       }
-      docs.push({ path, url: canonical(current), kind, bytes: content, ...(isPdf ? { extracted: true } : {}) });
+      // A download ID may be required to reopen the PDF. Cite the registered
+      // URL in that case, never transient query parameters from a redirect.
+      const url = isPdf && depth === 0 && (startUrl.search || current.search)
+        ? startUrl.href.split("#", 1)[0]! : canonical(current);
+      docs.push({ path, url, kind, bytes: content, ...(isPdf ? { extracted: true } : {}) });
       options.onAcceptedPage?.(current.toString());
       let queued = 0;
       // Ordinary Markdown pages also contain navigation, not just llms.txt indexes.
@@ -280,7 +299,7 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
           const key = canonical(link);
           // Documentation routes often have no extension, including links from HTML.
           const documentPath = /(\.html?|\/|\.mdx?)$/.test(link.pathname)
-            || (!!options.pdfFetcher && /\.pdf$/i.test(link.pathname))
+            || (!!options.pdfFetcher && isPdfUrl(link))
             || !/\.[^/]+$/.test(link.pathname);
           if (!inScope(link) || seen.has(key) || !documentPath) continue;
           seen.add(key);
@@ -301,6 +320,7 @@ export async function crawl(start: string, limits: CrawlLimits = DEFAULT_LIMITS,
     controller.abort();
     await Promise.all(pending);
   }
+  options.signal?.throwIfAborted();
   if (queue.length) log("warn", `Stopped at the ${limits.maxPages} page limit; ${queue.length} queued links were not fetched`);
   if (ignoredLinks) log("info", `Ignored ${ignoredLinks} links matching the source's ignore patterns`);
   if (!docs.length) throw new Error(`no documents fetched from ${start}`);

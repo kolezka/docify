@@ -33,8 +33,8 @@ export function repositoryKind(path: string): DocKind | null {
   return kindFromPath(path) ?? (lockFile.test(path) ? null : codeFile.test(path) || configFile.test(path) ? "code" : /(?:^|\/)readme$/i.test(path) ? "markdown" : null);
 }
 
-export function normalize(raw: string, kind: DocKind): NormalizedDoc {
-  if (kind === "code") return { title: null, markdown: raw.replace(/\r\n?/g, "\n"), linesMatchRaw: true, anchors: new Map() };
+export function normalize(raw: string, kind: DocKind | "text"): NormalizedDoc {
+  if (kind === "code" || kind === "text") return { title: null, markdown: raw.replace(/\r\n?/g, "\n"), linesMatchRaw: true, anchors: new Map() };
   return kind === "html" ? normalizeHtml(raw) : normalizeMarkdown(raw);
 }
 
