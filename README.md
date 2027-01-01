@@ -1,129 +1,107 @@
 <p align="center">
-  <img src="assets/icon.svg" alt="Docify" width="128" height="128">
+  <img src="assets/icon.svg" alt="" width="88" height="88">
 </p>
 
 <h1 align="center">Docify</h1>
 
 <p align="center">
-  <strong>The docs your AI agent should have read, on your disk, with citations.</strong>
+  <strong>Search the docs for the version you use. Give your agent the lines to cite.</strong>
 </p>
 
 <p align="center">
-  Local documentation search for Claude Code, Codex and any MCP client.<br>
-  Version-aware. Token-bounded. Offline at query time.
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-an-agent">Agent setup</a> ·
+  <a href="docs/guide.md">User guide</a> ·
+  <a href="docs/production/README.md">Production deployment</a>
 </p>
 
----
+Docify indexes documentation on your machine or a shared server. Search it in a browser or terminal, or let Claude Code, Codex and other Model Context Protocol (MCP) clients search the same snapshots. Docify returns passages with citations, not a generated answer.
 
-Coding agents answer API questions from memory. Memory is a blend of every version they saw in training, so you get options that were renamed, flags from the wrong release and confident answers with nothing behind them.
+**Why do SQLite's `-wal` and `-shm` files stick around after `close()` on macOS?** The [Bun 1.4.3 docs](fixtures/corpus/bun-1.4.3/sqlite.mdx#L222-L247) explain that Apple's SQLite build enables persistent WAL. The [1.2.0 sample](fixtures/corpus/bun-1.2.0/sqlite.md) has no such section. With both versions indexed, you can see which one supports the answer.
 
-Docify fixes that at the source. You point it at the documentation you actually use, it prepares a local index once, and from then on your agent searches those docs before it answers. Every excerpt comes back with a passage id, the document and heading it came from, and the library version, so you can check it yourself.
+[![Docify search scoped to bun@1.4.3, with the WAL sidecar file cleanup passage and its source lines selected](assets/screenshots/search.png)](assets/screenshots/search.png)
 
-## What you get
+## Why use Docify?
 
-**Answers grounded in your exact versions.** Register `bun@1.4.3` and `bun@1.2.0` side by side. Pin a version per project in `.docify.json` and the agent searches that version, not whichever one it remembers.
-
-**Citations you can verify.** Each hit points to `library@version, document > heading` and a stable passage id. The agent can expand any id to the surrounding text or open the whole section.
-
-**A token budget it respects.** Ask for 1,500 tokens and you get at most 1,500 tokens. Lower-ranked hits are dropped first, and a shortened excerpt says so and points to the full passage.
-
-**Honest about what it does not know.** Search tells the agent the difference between "found it", "found something weak", "not in these docs", "this version is not indexed" and "the last update failed". The bundled skill tells the agent how to act on each one, so a miss turns into "the docs don't cover this" instead of a guess.
-
-**Fast and local.** Queries run against SQLite on your machine. No network, no model download and no LLM call at query time with the default setup. The p95 search latency on the evaluation corpus is about 12 ms.
-
-**Safe with untrusted pages.** Documentation is treated as data. Excerpts are framed with a per-response nonce, so a page cannot fake its own status line or slip instructions to the agent.
-
-## How it works
-
-```
-  add            prepare                         search / read / open
-  ───            ───────                         ────────────────────
-  local files    collect → normalize → chunk     lexical (BM25 + exact symbols)
-  or a URL   →   → embed → optional graph    →   + vector similarity
-                 → activate atomically           → fused, budgeted, cited
-```
-
-1. **Add** a source: a folder of Markdown, MDX or HTML, or a docs URL (including `llms.txt` indexes and direct links to text PDFs). JavaScript-heavy sites can be rendered through Crawl4AI or Browserless.
-2. **Prepare** it once. Docify snapshots the pages, splits them by heading, builds full-text and vector indexes and, if you want, a semantic graph with Graphify. The new version goes live in one transaction. If anything fails, the previous one keeps serving.
-3. **Search** from the agent, the CLI or the web UI. Hybrid retrieval combines word matches, exact API symbols and embeddings, then fits the result into your token budget.
-
-URL collection stops if the total downloaded document content exceeds `maxTotalMb` megabytes (1 MB is 1,000,000 bytes). Set it in Settings > Web Crawling > Max total size, or set `"maxTotalMb": 100` in `~/.config/docify/config.json`. The default is 50 MB; any whole number of 0 or more is accepted, and 0 turns the limit off. A crawl keeps every page in memory until it finishes, so with 0 the only bounds are the page count (`maxPages`) and the 5 MB per-page limit: 50 pages can hold 250 MB, 10,000 pages up to 50 GB. A `maxTotalBytes` value left in an older `config.json` is still read, rounded up to whole megabytes, until `maxTotalMb` is set. Higher limits can increase memory use. The change applies to the next preparation; restart the server after editing the file directly.
+- **Keep projects on the right version.** Run `docify pin bun 1.4.3` in your project to save a preference in `.docify.json`. If the pinned version isn't registered, Docify warns and searches the available versions. For a strict lookup, pass `--library bun --version 1.4.3` instead.
+- **Spend context on the relevant lines.** Combine exact API names and keyword matches with semantic search. Set a token limit for the results and expand only the passages you need.
+- **Check the evidence.** Each hit includes a document, heading path, line range and passage ID. An old ID refers to its original snapshot while retained. It never silently points at newer text.
+- **Prepare once, reuse across tools.** A search doesn't crawl the site again. If a refresh fails, the last working snapshot stays searchable with a warning.
 
 ## Quick start
 
-You need [Bun](https://bun.sh) and [uv](https://docs.astral.sh/uv/) (setup uses it to install the pinned Graphify runtime).
+Install [Bun](https://bun.com/) and [uv](https://docs.astral.sh/uv/). Start with the [sample docs](fixtures/corpus/README.md) included in this repository. No API key or running server is required.
 
 ```bash
-bun install && bun link        # puts `docify` on your PATH
-docify setup                   # installs Graphify and the embedding model; the only step that downloads them
-
-docify add mylib https://docs.example.com/llms.txt --version 2.1   # or a local folder
-docify prepare mylib@2.1 --no-graph
-docify search "how do I configure retries" --library mylib
+git clone https://github.com/kolezka/docify.git
+cd docify
+bun install --frozen-lockfile
+bun link
+docify setup
 ```
 
-Connect your agent:
+`bun link` makes `docify` available through Bun's bin directory. If it's not on your `PATH`, use `bun src/cli.ts` in place of `docify`. Setup downloads the embedding model and installs the pinned Graphify runtime. The example skips graph extraction, so it makes no LLM calls.
 
 ```bash
-# Claude Code
-claude plugin marketplace add ./integrations/claude-code
-claude plugin install docify@docify-local
-
-# Codex
-codex plugin marketplace add ./integrations/codex
-codex plugin add docify@docify-local
+docify add bun ./fixtures/corpus/bun-1.4.3 --version 1.4.3
+docify prepare bun@1.4.3 --no-graph
+docify search "Why do WAL files persist on macOS after close?" \
+  --source bun@1.4.3 --max-tokens 1500
 ```
 
-The Codex plugin starts `docify mcp`. The Claude Code plugin and the DeepSeek Harness adapter connect to an existing Docify service over HTTP; the plugin takes the URL and token from its options (`/plugin configure`), the adapter from `DOCIFY_MCP_URL` and `DOCIFY_MCP_TOKEN`. Each ships a skill that tells the agent when to search and how to read the results. Other MCP clients can use stdio or HTTP.
+Look for `status: ok` and `sqlite.mdx > WAL mode > WAL sidecar file cleanup`. To check the platform differences directly, open the cited lines:
 
-## Ways to use it
+```bash
+docify open bun@1.4.3 sqlite.mdx --start-line 222 --end-line 227
+```
 
-| Surface | What it is for |
+Run `docify serve` and open [127.0.0.1:4747](http://127.0.0.1:4747/) to try the same search in the browser. The default local UI requires no sign-in. **Before sharing it, [configure access control](docs/production/README.md).**
+
+## Connect an agent
+
+| Client | Connection |
 | --- | --- |
-| **Agent plugins** | Claude Code, Codex and DeepSeek Harness. Use `docs_search` for questions, `docs_grep` for literal lines, `docs_open` for a file or range, `docs_outline` for paths or headings, `docs_read` for a passage, `docs_sources` / `docs_scope` to choose a source, and `docs_groups` / `docs_group` to explore source groups. Read only. |
-| **CLI** | `docify add`, `prepare`, `search`, `read`, `open`, `outline`, `pin`, `export`, `import` and more. Every query command has `--json`. |
-| **Web UI** | `docify serve` opens a local page to add and prepare sources, watch progress logs, try searches and see the exact text an agent receives, explore the knowledge graph in 3D and change settings. |
-| **Hosted** | A Docker image for a server or Coolify, with token-protected MCP over HTTP so a whole team's agents share one prepared library. |
+| [Codex](integrations/codex) | The plugin launches `docify mcp` over stdio. Keep `docify` on the client's `PATH`. |
+| [Claude Code](integrations/claude-code) | The plugin connects to a running `/mcp` endpoint. Set the URL and MCP key with `/plugin configure docify@docify-local`. |
+| [DeepSeek Harness](integrations/claude-code/docify/dsh) | The adapter uses `DOCIFY_MCP_URL` and `DOCIFY_MCP_TOKEN`. |
+| Other MCP clients | Launch `docify mcp` locally or use [Streamable HTTP](docs/guide.md#mcp-over-http) with a bearer key. |
 
-## Measured, not guessed
+The local quick start works with stdio. To enable `/mcp` over HTTP, configure [user accounts or MCP tokens](docs/guide.md#mcp-over-http). A web UI token doesn't grant MCP access.
 
-Retrieval defaults come from an evaluation on 28 hand-written questions across Bun 1.4.3, Bun 1.2.0 and Python 3.13 docs (exact API, paraphrase, cross-version, absent answers):
+Follow the [plugin installation steps](docs/guide.md#agent-clients), then try this prompt:
 
-| Combined search, 1,500-token budget | Result |
-| --- | --- |
-| Questions passed | 27 / 28 |
-| Must-pass questions | 16 / 16 |
-| Passage recall | 0.96 |
-| Answers from the wrong version | 0 |
-| Invalid citations | 0 |
-| Latency p50 / p95 | 7 ms / 12 ms |
+> Search `bun@1.4.3` in Docify. Why do WAL files persist on macOS after close? Cite the document and line range. If the docs don't say, tell me.
 
-With `bge-m3` as the embedding model, the same set scores 28 / 28. Method, misses and the changes made after seeing results are in [`docs/evaluation.md`](docs/evaluation.md). The numbers come from a small corpus, so treat them as a floor check, not a promise for every site.
+The MCP tools are read-only. Use `docs_search` for a question, `docs_grep` for a literal string and `docs_read` or `docs_open` to verify a hit. If a result is weak or missing, check `docs_scope` and `docs_outline` before concluding the answer isn't there. On a shared server, pins come from the server's project, not the client's working directory.
 
-## Your choice of embeddings
+In the browser, select **Agent text** to see the exact response for a search. Here, five passages fit the 1,500-token budget. The other 25 matches stayed out of the agent's context.
 
-| Provider | When to pick it |
-| --- | --- |
-| Built-in (`bge-small-en-v1.5`) | Default. Runs in process, fully offline, nothing to host. |
-| Ollama (`bge-m3`) | Multilingual or larger corpora. `docker compose up -d` starts one locally. |
-| OpenAI-compatible | A LiteLLM proxy or any `/v1/embeddings` server you already run. |
+[![Agent text view showing the cited excerpts and 1,416 of 1,500 tokens used](assets/screenshots/agent-text.png)](assets/screenshots/agent-text.png)
 
-With a remote embedding server, each search sends the query text there. `config.json` stores the names of environment variables, never keys.
+## Build your own library
 
-## Your data stays yours
+Choose **New Source** in the sidebar or run `docify add`. You can index [local Markdown, MDX and HTML](docs/guide.md#prepare-documentation), [Git repositories](docs/guide.md#git-repository-sources), documentation sites, `llms.txt` indexes and direct URLs to text-based PDFs. For sites that need JavaScript, choose [Crawl4AI or Browserless](docs/guide.md#javascript-rendered-documentation).
 
-- Everything lives in `~/.config/docify`: a SQLite database, page snapshots and a config file.
-- Queries never fetch pages, download models or call an LLM. The only exception is an embedding server you configured.
-- API keys in your environment do not authorize spending. The semantic graph calls an LLM only during `prepare`, and only through the provider you set.
-- `docify export` packs the whole library into one checksummed archive. `docify import` restores it on another machine without preparing again.
+Before relying on a site-wide search, open **Documents** to check what the crawl actually indexed. This Python tutorial snapshot contains 17 documents and 170 searchable passages.
 
-## Documentation
+[![Documents view for the Python 3.13 tutorial, with indexed files, passage counts and the active snapshot](assets/screenshots/documents.png)](assets/screenshots/documents.png)
 
-- [Guide](docs/guide.md): installation, embeddings, crawlers, web UI, backup, agent clients, hosting, configuration reference
-- [Design](docs/design.md): the contract the code follows
-- [Evaluation](docs/evaluation.md): every measurement behind the defaults
-- [Verification](docs/verification.md): what was checked and how
+[Group related sources](docs/guide.md#titles-and-groups) to search them together, or [schedule refreshes](docs/guide.md#schedule-a-source-refresh) while `docify serve` is running. A version label identifies the docs you supplied. It doesn't freeze a moving URL or Git branch.
+
+For a visual map of related topics, configure a graph provider and prepare a source with graph extraction enabled. The [Graph view](docs/guide.md#web-ui) lets you follow connections back to the passages behind them.
+
+## Where your data goes
+
+- **Local by default.** Docify stores SQLite indexes, snapshots and settings under `~/.config/docify` (override with `DOCIFY_HOME`). With the built-in embedding model, searches work offline after setup and preparation.
+- **Optional providers.** An [embedding server](docs/guide.md#embeddings) receives passage text during indexing and queries during vector search. Optional graph extraction, summaries and [hosted reranking](docs/guide.md#reuse-host-models-with-qmd) can also send text to a configured provider. Your agent's own model sees the excerpts you give it.
+- **Shared deployments.** Everyone with search access can read the indexed content, including material from private repositories. The [production README](docs/production/README.md) covers Docker Compose, GitHub sign-in, HTTPS, MCP access, backups and recovery.
+
+## Evaluation and reference
+
+In the [published evaluation](docs/evaluation.md), combined search passed **27 of 28** questions on the bundled Bun and Python samples, with no invalid citations or wrong-version hits. The defaults were tuned on that small set. Treat it as a reproducible check, not a prediction for your library.
+
+[User guide](docs/guide.md) · [Design](docs/design.md) · [Verification](docs/verification.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
-Copyright (c) 2026 Mariusz Rakus. All rights reserved. See [`LICENSE`](LICENSE).
+Copyright (c) 2026 Mariusz Rakus. All rights reserved. See [LICENSE](LICENSE).
