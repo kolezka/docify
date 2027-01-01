@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { $ } from "bun";
 import { VERSION, compareVersions, requireVersion } from "../src/version.ts";
@@ -7,6 +7,15 @@ import { VERSION_FILES, nextVersion, readVersions, release } from "../scripts/re
 import { tempDir } from "./helpers.ts";
 
 const repoRoot = join(import.meta.dir, "..");
+
+// Marketplace installers copy the plugin directory, not the repository root.
+for (const client of ["claude-code", "codex"]) {
+  test(`${client} standalone plugin carries the full Docify license`, () => {
+    const file = join(repoRoot, "integrations", client, "docify", "LICENSE");
+    expect(lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? false).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe(readFileSync(join(repoRoot, "LICENSE"), "utf8"));
+  });
+}
 
 test("package.json, both plugin manifests and the version the plugins require all agree", () => {
   const versions = readVersions(repoRoot);

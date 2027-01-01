@@ -3,7 +3,7 @@
   "name": "docify",
   "version": "0.7.0",
   "description": "Explore documentation groups and search a Docify service for cited, token-bounded excerpts.",
-  "license": "UNLICENSED",
+  "license": "LicenseRef-Docify-1.0",
   "keywords": [
     "documentation",
     "retrieval",
