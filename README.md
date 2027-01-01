@@ -9,13 +9,16 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
+  <a href="https://docify.raqz.link/">Try Docify online</a> ·
+  <a href="#quick-start">Local quick start</a> ·
   <a href="#connect-an-agent">Agent setup</a> ·
   <a href="docs/guide.md">User guide</a> ·
   <a href="docs/production/README.md">Production deployment</a>
 </p>
 
 Docify indexes documentation on your machine or a shared server. Search it in a browser or terminal, or let Claude Code, Codex and other Model Context Protocol (MCP) clients search the same snapshots. Docify returns passages with citations, not a generated answer.
+
+**Use the public instance without installing Docify.** Open [docify.raqz.link](https://docify.raqz.link/) and choose **Sign in with GitHub** to request access. An administrator must approve your account before you can search. On the **Waiting for approval** screen, select **Check Again** to refresh your status.
 
 **Why do SQLite's `-wal` and `-shm` files stick around after `close()` on macOS?** The [Bun 1.4.3 docs](fixtures/corpus/bun-1.4.3/sqlite.mdx#L222-L247) explain that Apple's SQLite build enables persistent WAL. The [1.2.0 sample](fixtures/corpus/bun-1.2.0/sqlite.md) has no such section. With both versions indexed, you can see which one supports the answer.
 
@@ -58,6 +61,8 @@ docify open bun@1.4.3 sqlite.mdx --start-line 222 --end-line 227
 Run `docify serve` and open [127.0.0.1:4747](http://127.0.0.1:4747/) to try the same search in the browser. The default local UI requires no sign-in. **Before sharing it, [configure access control](docs/production/README.md).**
 
 ## Connect an agent
+
+**Using the hosted version?** Once approved, go to **Account → MCP keys → New Key…**. Use `https://docify.raqz.link/mcp` and your personal MCP key with a client that supports Streamable HTTP. Keep the key private.
 
 | Client | Connection |
 | --- | --- |
