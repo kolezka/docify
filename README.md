@@ -30,7 +30,7 @@ Docify indexes documentation on your machine or a shared server. Search it in a 
 
 ## Quick start
 
-**Free for noncommercial use.** Learning or working on a hobby project? You can run Docify locally without a subscription. For business or paid work, including on your own server, [get a commercial subscription](#license) first.
+**Free for noncommercial use.** You can run Docify locally for personal study or a hobby project. For business or paid work, even on your own server, [get a commercial subscription](#license) first.
 
 Install [Bun](https://bun.com/) and [uv](https://docs.astral.sh/uv/). Start with the [sample docs](fixtures/corpus/README.md) included in this repository. No API key or running server is required.
 
@@ -106,9 +106,10 @@ In the [published evaluation](docs/evaluation.md), combined search passed **27 o
 
 ## License
 
-Copyright (c) 2026-2027 Mariusz Rakus. The [Docify License 1.0](LICENSE) is a source-available license. It applies only to versions published with it on `main` and their builds. A pull request does not change the license.
+Copyright (c) 2026-2027 Mariusz Rakus. The [Docify License 1.0](LICENSE) is a source-available license. It applies from the first commit published on `main` with these terms, not to an unmerged proposal or earlier releases such as `v0.7.0`. Check the `LICENSE` shipped with your copy, not just its version number.
 
-- **Free:** personal study, hobby projects and other noncommercial use, including private modifications and self-hosting.
-- **Paid:** using Docify for a business, even internally, or for paid client work requires an active commercial subscription. This applies to local installations, self-hosting and [docify.raqz.link](https://docify.raqz.link/). Administrator approval and MCP keys give you access, not a commercial license.
+- **Free:** personal study, hobby projects and other noncommercial use. You can make private modifications and self-host for yourself or a private group.
+- **Paid:** business use, including internal evaluations and paid client work, requires an active paid subscription. This includes local and self-hosted installations.
+- **Hosted:** on [docify.raqz.link](https://docify.raqz.link/), these rules apply once you accept service terms that include them and their effective date arrives. Administrator approval and MCP keys are not a commercial subscription.
 
-[Contact Mariusz Rakus for subscription terms and pricing](https://raqz.pl/en/contact). Include how you plan to use Docify and who needs access. If coverage expires, stop commercial use until you renew.
+[Contact Mariusz Rakus for terms and pricing](https://raqz.pl/en/contact). Describe your use and who needs access. If coverage expires, stop commercial use until you renew. Offering Docify to third parties requires separate written permission under a paid subscription.

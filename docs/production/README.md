@@ -2,7 +2,7 @@
 
 [Docify](../../README.md) · [User guide](../guide.md) · [Coolify setup](../guide.md#coolify)
 
-**Before deploying for a business**, [arrange a paid subscription](../../README.md#license) covering the intended use and users. Self-hosting does not waive this requirement. Noncommercial deployments are free under the [Docify License](../../LICENSE).
+**Before deploying for a business**, [arrange a paid subscription](../../README.md#license) covering the intended use and users. The [Docify License](../../LICENSE) allows free noncommercial hosting for yourself or a private group. Offering Docify as a public service requires explicit written permission under a paid subscription, even if you charge no fee.
 
 Run one Docify instance behind an HTTPS reverse proxy. Administrators prepare documentation once. Team members search the same snapshots in the browser or from an MCP client. **Everyone with access can read the shared library.** Use separate stores for teams that must not see each other's documents.
 

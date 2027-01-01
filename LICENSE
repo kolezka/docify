@@ -3,10 +3,16 @@ Copyright (c) 2026-2027 Mariusz Rakus. All rights not granted are reserved.
 
 1. Scope and ownership
 
-This license applies to versions of Docify that Mariusz Rakus (the Licensor)
-publishes with this license on the main branch of https://github.com/kolezka/docify
-and to builds of those versions. A proposal or pull request alone grants no
+This license applies from the first revision Mariusz Rakus (the Licensor)
+publishes with this license on the main branch of https://github.com/kolezka/docify.
+It covers that revision, later revisions published there with this license,
+and builds of those revisions. A proposal or pull request alone grants no
 rights. This license does not revoke rights previously granted.
+
+For the Licensor's hosted service, these terms apply to a user only after
+the user accepts service terms incorporating this license and the stated
+effective date has arrived. Publishing this file does not change existing
+service agreements or grant access to the service.
 
 Docify means the code, plugins and documentation in those versions that the
 Licensor has the right to license. The Licensor retains copyright in his work.
@@ -50,11 +56,13 @@ key is not a subscription. For terms, contact https://raqz.pl/en/contact.
 
 4. Limits
 
-This license does not permit distributing copies or modifications, selling
-or sublicensing Docify. You may not offer Docify as a service to others except
-for the private group use in section 2. A subscription does not include resale,
-redistribution or service-provider rights unless its written terms expressly
-include them.
+This license does not permit selling, sublicensing or distributing Docify or
+modified copies, or offering it as a service to third parties. Private group
+use under section 2 and internal access for users covered by a subscription
+permitting that deployment are not third-party services. Resale, distribution
+or offering Docify as a service to third parties requires explicit written
+permission in a paid subscription agreement.
+
 Nothing here limits rights granted independently by applicable law or by
 GitHub's terms for public repositories, including viewing and forking there.
 
